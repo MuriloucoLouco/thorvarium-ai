@@ -147,7 +147,46 @@ Construímos a camada Python + PyTorch (`.venv` CPU-only) e coletamos **23.006 d
   - **OpenMP multi-thread no C++17:** `#pragma omp parallel for` em `runDoubleOracle` atingiu **49.112 simulações/s em 8 threads** (3× mais rápido por turno).
   - **NNUE v3 escalado (1.500 jogos / 34.040 posições, 80 features):** `nnue-v3-native` assumiu o **#1 absoluto (1393 Elo, 79,6% winrate, 99,8% Meta-Nash)** vencendo todos os outros 13 agentes no confronto direto (`65%` vs `rhea-do-native`, `60%` vs `nnue-v2-native`, `60%` vs `alphazero-native`).
   - **Modo `hardcore` (JS puro legível para Northflank):** com frotas ágeis + mini-avaliação `4×2` (8 simulações/turno, `~3 ms` em 1 thread), saltou **+354 Elo (para 1247 Elo)**, fazendo **100% contra `legacy-dificil`**, **85% contra `legacy-medio`** e **80% contra `evolved-nash`**, já integrado em `thorvarium/src/bots/ai.js`.
-  - **PPO Entity Self-Attention vetorizado (`8 envs` paralelos + currículo automático):** rodou **40.960 passos em 51s** na CPU (~800 steps/s), dominou `legacy-facil` (74%) em 10s e já bateu 46,9% contra `legacy-medio` — pronto para treinos de 1M+ passos em GPU!
+  - **PPO Entity Self-Attention vetorizado (`8 envs` paralelos + currículo automático):** rodou **40.960 passos em 51s** na CPU (~800 steps/s), dominou `legacy-facil` (74%) em 10s e já bateu 46,9% contra `legacy-medio`.
+
+---
+
+## Ato 8 — Batalhas Humano vs IA v2, o Bug Histórico de 2005 e o Counter `3× Model 5`
+
+Conectamos o campeão `[AI]NNUEv3` (4 threads OpenMP, 150 ms/turno) diretamente ao servidor online via WebSocket (`wss://.../ws`) sem modificar o servidor remoto e jogamos 3 batalhas consecutivas no **Cenário 1 (Asteroides)**:
+
+| Batalha | Vencedor | Rodadas | Frota Humana (HP) | Frota do Bot (HP) | Destaque |
+| :---: | :--- | :---: | :--- | :--- | :--- |
+| **#9** | `[AI]NNUEv3` | 13 | `M5 + 2×M3` (2.800) | `M5 + 2×M3` (2.800) | Em HP igual, o bot dominou (**2.800 × 800** de dano; 45,5% em torpedos) |
+| **#10** | Humano | 12 | `3× M5` (3.600) | `M5 + 2×M3` (2.800) | Spam de **27 granadas** (10 acertos = 37%) sobre os asteroides; encerramento antecipado pelo bug do SWF |
+| **#11** | Humano | 14 | `3× M5` (3.600) | `M5 + 2×M3` (2.800) | **29 granadas** puras (10 acertos = 34,5%); torpedos do bot bloqueados nas pedras |
+
+### Descobertas críticas do replay
+1. **O bug autêntico do SWF de 2005 (Batalha #10):** no Round 12 da Batalha #10, a última nave do bot (`S6`) ainda estava **viva com 200 HP**, mas o jogo encerrou como vitória da Equipe 1. Isso ocorre porque em `thorvarium2.swf` (`frame_145`, `checaGameOver()`), o loop de naves mortas da Equipe 2 conta `i = 3..6` (incluindo a nave `S3` da Equipe 1!) — bug fielmente preservado nas nossas engines JS e C++.
+2. **Os 3 pontos cegos expostos pelo counter `3× Model 5`:**
+   - **Cegueira ao meta Tank + Granada:** o `evolved_loadouts.json` nunca havia enfrentado `3× Model 5 (3.600 HP)` spammando granada no Cenário 1.
+   - **Linha de tiro de torpedo:** o gerador de candidatos checava asteroides a partir do destino `(dest.x, dest.y)` em vez da posição inicial `(ship.x, ship.y)` onde o torpedo realmente nasce no Flash.
+   - **Zero uso de EMP:** mesmo contra 3 naves `Model 5` lentas (`speed=120`), o bot disparou **0 EMPs** nas 3 partidas porque o arquétipo de rush ultrapassava o alvo.
+
+### Correções aplicadas e validação
+- Corrigimos a checagem de asteroide de torpedo em `(ship.x, ship.y)`, adicionamos arquétipo dedicado de `emp_rush` e esquiva lateral anti-granada em `agents/search/tactical_eval.js` e no rollout H=2 de `engine/native/thorvarium_native.cpp`.
+- Adicionamos `3× Model 5 (LASER + GRENADE)` (Cenários 0 e 1) no Hall of Fame de `agents/evolution/loadout_coevo.js` e forçamos 25% das partidas do treinamento do NNUE (`agents/hybrid/nnue_v3_worker.js`) contra essa composição (800 jogos, 21.510 amostras, `val_mse=0.16064`, `sign_acc=79,8%`).
+- **Resultado no teste direto contra `3× Model 5` em Asteroides (16 jogos @ 80 ms):** `nnue-v3-native` passou a vencer **13W–0D–3L (81,3%)**, usando 91 granadas, 107 torpedos limpos e 2 EMPs.
+
+---
+
+## Ato 9 — Motor C++17 para Python (`98k steps/s`) e Pacote GPU (`gpu_pack/`) Auditado
+
+Para viabilizar treinos longos de RL em GPU NVIDIA (ex.: RTX 4060 / 5060) sem o gargalo de IPC/JSONL entre Python e Node.js:
+- **Biblioteca nativa `libthorvarium_py.so` (`engine/native/thorvarium_py.cpp`):** porta a física v2 bit-exata + ambiente vetorizado OpenMP diretamente para Python via `ctypes`, atingindo **~98.472 steps/s** (64 envs, 8 threads) — mais de **100×** mais rápido que o loop via IPC.
+- **Arquitetura `ThorvariumAlphaStarNet` (`gpu_pack/model.py`, 423k parâmetros):** Transformer Entity Self-Attention de 3 camadas (`d_model=128, n_heads=4`) sobre 12 tokens de entidade `[12, 16]` com `slot_emb` aprendível e suporte a CUDA `bfloat16`/`float16` AMP.
+- **Auditoria e 5 correções críticas antes do treino em GPU:**
+  1. **GAE Bootstrap:** corrigido o último passo `T-1` para usar `V(s_T)` em vez de `0`.
+  2. **Máscara de naves próprias mortas:** `log_prob` e `entropy` multiplicados por `own_alive` (zero ruído de gradiente após mortes).
+  3. **Máscara de inimigos mortos + `fp32` Categorical:** impede probabilidade em alvos mortos (`-1e4`, seguro em `fp16`) e estabiliza softmax sob AMP.
+  4. **Eliminação de `W_NONE`:** `wep_head` reduzida para 2 saídas (`arma1` / `arma2`), removendo 33% de exploração desperdiçada.
+  5. **Currículo em 4 estágios + telemetria:** `facil → medio → dificil → meta_m5_mix` (incluindo `3× Model 5`) com log de `kl` e `entropy` em `gpu_pack/training_metrics.csv`.
+- **Smoke test real na CPU (15 updates / 15.360 steps em 23,9s):** winrate subiu de `35,8% → 44,8% → 51,6% → 54,5%` com `kl ≈ 0,03–0,04` e zero NaNs; `gpu_pack/preflight_check.py` validou ciclo completo de treino + checkpoint + `--resume`.
 
 ---
 
@@ -159,5 +198,5 @@ Construímos a camada Python + PyTorch (`.venv` CPU-only) e coletamos **23.006 d
 | **2. A Arena & o Plot Twist (1:30–3:30)** | *"Montei uma Arena científica e descobri que o bot Médio batia no Difícil!"* | Placar do 1º torneio + gráfico de dano Torpedo vs Laser |
 | **3. Batalha de Paradigmas (3:30–6:00)** | *"Testei MCTS, Nash, Evolução, Neuroevolução e NNUE — e quase metade bateu no teto"* | Tabela comparativa + explicação simples do porquê RHEA + Nash venceu |
 | **4. O Salto do C++17 (6:00–8:00)** | *"Reescrevi a física em C++17: 0 erros em 150 turnos e +220 Elo de graça"* | Gráfico de throughput (JS vs C++) + curva de Elo rompendo 1500+ |
-| **5. Humano vs IA Ao Vivo (8:00–11:00)** | *"Coloquei a IA online sem mexer no servidor... e ganhei dela de primeira!"* | Replay comentado da virada de 26 turnos + os 3 pontos cegos descobertos |
-| **6. Duas Trilhas & Futuro (11:00–13:00)** | *"Destilando um bot legível de <1ms pro servidor + o próximo passo estilo AlphaZero"* | Comparação `hardcore` (0,6ms) vs `nnue-native` (115ms) + teaser da Policy Network |
+| **5. Humano vs IA Ao Vivo & o Bug de 2005 (8:00–11:30)** | *"Coloquei a IA online, venci com 3× Model 5 de Granada... e descobri um bug de 2005 no SWF!"* | Replay da Batalha #10 (`S6` viva com 200 HP!) + counter `3× M5` + correção (81,3% winrate) |
+| **6. Duas Trilhas & Futuro em GPU (11:30–14:00)** | *"Bot legível de 3 ms pro servidor + simulador C++ de 98 mil steps/s pronto pra RTX"* | Comparação `hardcore` (3 ms) vs `nnue-v3-native` + arquitetura AlphaStar-PPO em GPU |

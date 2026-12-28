@@ -1,53 +1,63 @@
 # thorvarium-ai
 
-Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2** — focado em maximizar Elo (sem dataset humano prévio) com engine nativa **C++17 (N-API)**, busca contínua **Double Oracle RHEA-Nash**, avaliador neural **NNUE v2**, co-evolução de loadouts e **Liga PSRO**.
+Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2** — focado em maximizar Elo (sem dataset humano prévio) com engine nativa **C++17 (N-API + OpenMP)**, busca contínua **Double Oracle RHEA-Nash**, avaliadores neurais **NNUE v2/v3**, co-evolução de loadouts, **Liga PSRO** e pacote **GPU-ready AlphaStar-PPO** (`gpu_pack/`).
 
 ## Agentes ativos
 
 | Agente | Papel | Paradigma / Observação |
 | :--- | :--- | :--- |
 | `random` | Piso de referência | Movimentos e armas aleatórios |
-| `legacy-facil` / `medio` / `dificil` | Régua fixa | Bots originais do servidor (`legacy-dificil` ancorado em **1000 Elo**) |
-| `evolved-nash` | Referência ultrarrápida (~1400 Elo em ~5 ms) | Matriz `12×10` avaliada em C++17 com pesos e loadouts evoluídos + Nash |
-| `rhea-do-native` | Campeão S-Tier (**~1570 Elo**) | Double Oracle RHEA-Nash em C++17 (co-evolução contínua + Equilíbrio de Nash) |
-| `nnue-v2-native` | Vice-campeão Neural (**~1540 Elo**) | Rede neural `44→64→32→1` (`models/nnue_v2.json`, 37 KB) rodando inline em C++17 `-O3` + Double Oracle |
+| `legacy-facil` / `medio` / `dificil` | Régua fixa | Bots oficiais do servidor (`legacy-dificil` ancorado em **1000 Elo**) |
+| `hardcore` | Bot leve de produção (`~3 ms`, JS puro) | Frotas ágeis + mini-lookahead `4×2` legível em JS puro (sem dependências pesadas; 100% vs `legacy-dificil`) |
+| `evolved-nash` | Referência rápida (~5–40 ms) | Matriz `12×10` avaliada em C++17 com pesos e loadouts evoluídos + Equilíbrio de Nash |
+| `rhea-do-native` | S-Tier C++17 (OpenMP) | Double Oracle RHEA-Nash em C++17 (co-evolução contínua + Equilíbrio de Nash) |
+| `nnue-v2-native` | Neural Híbrido v2 | Rede neural `44→64→32→1` (`models/nnue_v2.json`, 37 KB) inline em C++17 `-O3` + Double Oracle |
+| `nnue-v3-native` / `nnue-v3-h2` | Campeão Neural v3 (80 features) | Rede neural `80→96→48→1` (`models/nnue_v3.json`, ~90 KB) treinada contra frotas evoluídas e counter `3× Model 5` |
+| `alphazero-native` / `policy-pure` | Deep Learning (PyTorch) | Policy Network v3 (32 bins polares + mira target-relative) como *prior* no Double Oracle |
 
-*(Abordagens que atingiram teto claro de Elo ou foram estritamente dominadas — `sm-mcts`, `neuro-es`, `nash-matrix`, `rhea`/`rhea-nash` JS e `nnue` v1 — ficam preservadas em [agents/archive/README.md](agents/archive/README.md). O diário completo de decisões técnicas e experimentos está em [docs/AI_DEVLOG.md](docs/AI_DEVLOG.md).)*
+*(Abordagens que atingiram teto claro de Elo ou foram estritamente dominadas — `sm-mcts`, `neuro-es`, `nash-matrix`, `rhea`/`rhea-nash` JS e `nnue` v1 — ficam preservadas em [agents/archive/README.md](agents/archive/README.md). O diário completo de decisões técnicas, benchmarks e análises de batalhas está em [docs/AI_DEVLOG.md](docs/AI_DEVLOG.md).)*
 
 ## Como usar
 
 ```bash
 npm install
 
-# Compilar engine nativa C++17 (acelera 14×–30×; fallback automático em JS)
+# Compilar engine nativa C++17 + OpenMP para Node.js (acelera 14×–30×; fallback em JS)
 npm run build:native
+
+# Compilar biblioteca compartilhada C++17 + OpenMP para Python (~98.000 steps/s via ctypes)
+npm run build:py-native
 
 # Rodar suíte de testes (inclui teste diferencial bit-a-bit C++ vs JS)
 npm test
 
-# Benchmark de throughput da engine headless (1 thread)
+# Benchmarks de engine e escalonamento por tempo de pensamento
 npm run bench
+npm run bench:scaling
 
 # Treinamentos paralelos em CPU multi-core (exportam modelos leves em models/)
 npm run train:es -- --gens 6 --pop 16 --pairs 2
-npm run train:loadouts -- --gens 4 --pop 12 --pairs 2
+npm run train:loadouts -- --gens 6 --pop 18 --workers 16
 npm run train:nnue:v2 -- --iters 2 --games 400 --epochs 30
-npm run train:nnue:v3 -- --iters 2 --games 600 --epochs 32
+npm run train:nnue:v3 -- --iters 2 --games 400 --epochs 32
 npm run distill:hardcore
 
 # Deep Learning / RL (Python + PyTorch em .venv; GPU-ready via CUDA/CPU)
 npm run collect:policy -- 400 35
 npm run train:policy -- --epochs 45
-npm run train:ppo -- --updates 100 --steps-per-update 512 --opponent legacy-dificil
+npm run preflight:gpu
+npm run train:gpu -- --minutes 45 --num-envs 64 --rollout-steps 64 --threads 8
 
 # Torneio round-robin paralelo com partidas espelhadas (Elo + Glicko-2 + Nash Matrix)
-npm run tournament -- --pairs 4 --budget 50
+npm run tournament -- --pairs 6 --budget 50
 
 # Avaliação de Liga PSRO (Meta-Nash, winrate esperada vs equilíbrio e ciclos intransitivos)
 npm run psro -- --pairs 4 --budget 50
 ```
 
-## Protocolo TPI & Ponte FFDK
+*(Instruções detalhadas para treino em GPU NVIDIA CUDA em [gpu_pack/README_GPU.md](gpu_pack/README_GPU.md).)*
+
+## Protocolo TPI & Ponte FFDK (TCP e WebSocket `wss://`)
 
 - **TPI (JSON-Lines):** agentes externos em Python, Rust, C++, Go ou Node.js competem via `stdin`/`stdout` (`protocol/tpi_schema.json`, `protocol/tpi_runner.js`).
-- **Ponte FFDK:** conecta qualquer agente do laboratório diretamente a um servidor Thorvarium real via TCP (`protocol/ffdk_bridge.js`).
+- **Ponte FFDK:** conecta qualquer agente do laboratório diretamente a um servidor Thorvarium real via TCP ou WebSocket (`wss://.../ws`) com controle de threads OpenMP (`protocol/ffdk_bridge.js --agent nnue-v3-native --budget 150 --threads 4`).
