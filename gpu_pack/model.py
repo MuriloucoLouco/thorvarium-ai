@@ -1,0 +1,79 @@
+import torch
+import torch.nn as nn
+from torch.distributions import Categorical
+
+
+class ThorvariumAlphaStarNet(nn.Module):
+    """
+    Arquitetura Entity Self-Attention GPU-ready (estilo AlphaStar / OpenAI Five):
+      - Entrada: 12 tokens de entidade [B, 12, 16] (3 próprias + 3 inimigas + até 5 asteroides + 1 buraco negro)
+      - Máscara automática de padding quando token[0] == 0 (entidade morta/ausente)
+      - 3 camadas Multi-Head Self-Attention (d_model=128, n_heads=4, ~450k params)
+      - Actor Head conjunta (3 naves próprias): 32 bins polares + 3 alvos + 3 armas
+      - Critic Head: valor de estado V(s) sobre pooling das entidades ativas
+    """
+
+    def __init__(self, feat_dim: int = 16, d_model: int = 128, n_heads: int = 4, n_layers: int = 3):
+        super().__init__()
+        self.in_proj = nn.Sequential(
+            nn.Linear(feat_dim, d_model),
+            nn.LayerNorm(d_model),
+            nn.GELU(),
+        )
+        enc_layer = nn.TransformerEncoderLayer(
+            d_model=d_model,
+            nhead=n_heads,
+            dim_feedforward=d_model * 2,
+            dropout=0.0,
+            activation="gelu",
+            batch_first=True,
+            norm_first=True,
+        )
+        self.encoder = nn.TransformerEncoder(enc_layer, num_layers=n_layers, enable_nested_tensor=False)
+        self.out_norm = nn.LayerNorm(d_model)
+        self.move_head = nn.Linear(d_model, 32)
+        self.tgt_head = nn.Linear(d_model, 3)
+        self.wep_head = nn.Linear(d_model, 3)
+        self.value_head = nn.Sequential(
+            nn.Linear(d_model, d_model),
+            nn.GELU(),
+            nn.Linear(d_model, 1),
+        )
+
+    def forward(self, obs: torch.Tensor):
+        # obs: [B, 12, 16]; obs[..., 0] == 1 se entidade presente
+        pad_mask = obs[:, :, 0] < 0.5
+        # Evita linha inteira mascarada (NaN no softmax)
+        all_pad = pad_mask.all(dim=1)
+        if all_pad.any():
+            pad_mask = pad_mask.clone()
+            pad_mask[all_pad, 0] = False
+
+        h = self.in_proj(obs)
+        h = self.encoder(h, src_key_padding_mask=pad_mask)
+        h = self.out_norm(h)
+
+        own_h = h[:, :3, :]
+        move_logits = self.move_head(own_h)
+        tgt_logits = self.tgt_head(own_h)
+        wep_logits = self.wep_head(own_h)
+
+        active = (~pad_mask).float().unsqueeze(-1)
+        pooled = (h * active).sum(dim=1) / active.sum(dim=1).clamp(min=1.0)
+        val = self.value_head(pooled).squeeze(-1)
+        return move_logits, tgt_logits, wep_logits, val
+
+    def act(self, obs: torch.Tensor):
+        ml, tl, wl, v = self.forward(obs)
+        dm, dt, dw = Categorical(logits=ml), Categorical(logits=tl), Categorical(logits=wl)
+        am, at, aw = dm.sample(), dt.sample(), dw.sample()
+        logp = dm.log_prob(am).sum(dim=-1) + dt.log_prob(at).sum(dim=-1) + dw.log_prob(aw).sum(dim=-1)
+        return torch.stack([am, at, aw], dim=-1), logp, v
+
+    def evaluate(self, obs: torch.Tensor, actions: torch.Tensor):
+        ml, tl, wl, v = self.forward(obs)
+        dm, dt, dw = Categorical(logits=ml), Categorical(logits=tl), Categorical(logits=wl)
+        am, at, aw = actions[:, :, 0], actions[:, :, 1], actions[:, :, 2]
+        logp = dm.log_prob(am).sum(dim=-1) + dt.log_prob(at).sum(dim=-1) + dw.log_prob(aw).sum(dim=-1)
+        ent = dm.entropy().sum(dim=-1) + dt.entropy().sum(dim=-1) + dw.entropy().sum(dim=-1)
+        return logp, ent, v

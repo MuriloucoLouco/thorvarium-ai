@@ -3,7 +3,10 @@ replays/
 results/
 *.log
 *.node
+*.so
+*.dll
 *.pt
+gpu_pack/training_metrics.csv
 .DS_Store
 __pycache__/
 .venv/

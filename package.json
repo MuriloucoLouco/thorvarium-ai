@@ -6,6 +6,10 @@
   "scripts": {
     "test": "node --test tests/*.test.js",
     "build:native": "g++ -O3 -march=native -fopenmp -shared -fPIC -std=c++17 -I/usr/include/node engine/native/thorvarium_native.cpp -o engine/native/thorvarium_native.node",
+    "build:py-native": "g++ -O3 -march=native -fopenmp -shared -fPIC -std=c++17 engine/native/thorvarium_py.cpp -o engine/native/libthorvarium_py.so",
+    "preflight:gpu": "PYTHONPATH=. .venv/bin/python gpu_pack/preflight_check.py",
+    "train:gpu": "PYTHONPATH=. .venv/bin/python gpu_pack/train_gpu_league.py",
+    "bench:scaling": "node scripts/bench_time_scaling.js",
     "train:ppo": ".venv/bin/python agents/rl/ppo_selfplay.py",
     "bench": "node scripts/bench_engine.js",
     "tournament": "node arena/tournament.js",
