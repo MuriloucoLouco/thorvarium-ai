@@ -12,6 +12,7 @@ const {
 } = require('./tactical_eval.js');
 const { create_evolved_nash_agent, pick_evolved_loadout } = require('./evolved_nash.js');
 const { CompactMLP } = require('../hybrid/nn_core.js');
+const { load_policy_net, generate_policy_seeds } = require('../rl/policy_agent.js');
 
 const DEFAULT_NNUE_V2_MODEL_PATH = path.join(__dirname, '..', '..', 'models', 'nnue_v2.json');
 
@@ -32,6 +33,8 @@ function create_rhea_double_oracle_agent({
   evolved_loadouts = null,
   nnue_model_path = null,
   nn_blend = 0.0,
+  policy_model_path = null,
+  policy_seeds_count = 4,
   horizon = 1,
 } = {}) {
   let nn_sizes = null;
@@ -42,6 +45,7 @@ function create_rhea_double_oracle_agent({
     nn_sizes = net.sizes;
     nn_params = net.get_flat_params();
   }
+  const policy_net = policy_model_path ? load_policy_net(policy_model_path) : null;
 
   const fallback = create_evolved_nash_agent({
     name,
@@ -63,8 +67,13 @@ function create_rhea_double_oracle_agent({
       const r = rng || mulberry32(seed || 1);
       const enemy_team = team === 1 ? 2 : 1;
 
-      const my_seeds = generate_candidates(eng, team, 6, r, weights);
-      const opp_seeds = generate_candidates(eng, enemy_team, 4, r, DEFAULT_WEIGHTS);
+      const my_heur = generate_candidates(eng, team, 6, r, weights);
+      const my_neural = policy_net ? generate_policy_seeds(eng, team, policy_seeds_count, r, policy_net) : [];
+      const my_seeds = [...my_heur, ...my_neural];
+
+      const opp_heur = generate_candidates(eng, enemy_team, 4, r, DEFAULT_WEIGHTS);
+      const opp_neural = policy_net ? generate_policy_seeds(eng, enemy_team, 2, r, policy_net) : [];
+      const opp_seeds = [...opp_heur, ...opp_neural];
 
       const res = run_double_oracle_native({
         eng,

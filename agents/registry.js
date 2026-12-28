@@ -6,6 +6,7 @@ const { create_random_agent, create_legacy_agent } = require('./baselines/index.
 const { create_evolved_nash_agent } = require('./search/evolved_nash.js');
 const { create_rhea_double_oracle_agent, DEFAULT_NNUE_V2_MODEL_PATH } = require('./search/rhea_double_oracle.js');
 const { DEFAULT_NNUE_V3_MODEL_PATH } = require('./hybrid/nnue_v3_trainer.js');
+const { create_policy_pure_agent, DEFAULT_POLICY_MODEL_PATH } = require('./rl/policy_agent.js');
 const { DEFAULT_LOADOUTS_MODEL_PATH } = require('./evolution/loadout_coevo.js');
 const { DEFAULT_WEIGHTS } = require('./search/tactical_eval.js');
 
@@ -148,6 +149,33 @@ function create_agent(id, options = {}) {
         ...options,
       });
     }
+    case 'policy-pure': {
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      return create_policy_pure_agent({
+        name: 'policy-pure',
+        model_path: options.model_path || DEFAULT_POLICY_MODEL_PATH,
+        evolved_loadouts,
+      });
+    }
+    case 'alphazero-native': {
+      const weights = options.weights || load_evolved_weights(options.weights_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      return create_rhea_double_oracle_agent({
+        name: 'alphazero-native',
+        paradigm: 'alphazero-policy+nnue+cpp-double-oracle',
+        horizon: 1,
+        pop_size: 24,
+        weights,
+        evolved_loadouts,
+        nnue_model_path: options.nnue_model_path || DEFAULT_NNUE_V2_MODEL_PATH,
+        nn_blend: options.nn_blend ?? 0.42,
+        policy_model_path: options.policy_model_path || DEFAULT_POLICY_MODEL_PATH,
+        policy_seeds_count: options.policy_seeds_count ?? 4,
+        ...options,
+      });
+    }
     default:
       throw new Error(`Agente desconhecido: "${id}"`);
   }
@@ -173,6 +201,9 @@ function list_available_agents() {
   }
   if (fs.existsSync(DEFAULT_NNUE_V3_MODEL_PATH)) {
     base.push('nnue-v3-native', 'nnue-v3-h2');
+  }
+  if (fs.existsSync(DEFAULT_POLICY_MODEL_PATH)) {
+    base.push('policy-pure', 'alphazero-native');
   }
   return base;
 }

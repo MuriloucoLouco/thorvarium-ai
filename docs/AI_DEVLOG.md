@@ -124,13 +124,26 @@ Definimos uma divisão estratégica clara para o restante do projeto:
 
 ---
 
-## Ato 7 — O Teto Atual e o Próximo Capítulo
+## Ato 7 — Experimento PyTorch: Policy Network v1 → v2 → v3 (O Limite da Imitação)
 
-Hoje, todos os motores C++ de topo convergem para a mesma faixa (**~1350–1400 Elo** na régua do novo `legacy-dificil`) por um motivo estrutural claro: **todos ainda iniciam a busca a partir das mesmas 6 sementes heurísticas escritas à mão**.
+Construímos a camada Python + PyTorch (`.venv` CPU-only) e coletamos **23.006 decisões de nave** de 400 partidas dos nossos campeões C++ para testar 3 gerações de **Policy Network** (tanto pura `< 5 ms` quanto como *prior* no `alphazero-native`):
 
-### Próximo Salto Planejado (CPU → depois GPU)
-1. **Policy Network em PyTorch (`.venv` local):** treinar uma rede neural que gera jogadas contínuas diretamente (via *Behavior Cloning* dos campeões C++ + refinamento por **PPO Self-Play**), substituindo o gerador heurístico de sementes (arquitetura estilo **AlphaZero**: *Policy Prior* + *Value NNUE* + Busca C++).
-2. **Escala para GPU (quando CPU bater no teto):** redes *Entity Self-Attention* maiores, sweeps longos de PPO/PSRO e geração de centenas de milhares de posições de self-play.
+1. **Policy v1 (Regressão Contínua `(dx, dy, tx, ty)`):**
+   - **Problema clássico descoberto (*Mode-Averaging*):** como os campeões C++ jogam Equilíbrio de Nash misto (ora desviam para a esquerda, ora para a direita na mesma situação), a perda `SmoothL1` aprendeu a **média entre esquerda e direita = ficar parada** (`move_mae = 0,399`, `aim_mae ≈ 90 px`).
+   - Resultado: `policy-pure` em 661 Elo; `alphazero-native` em 1121 Elo (`58,3%`).
+
+2. **Policy v2 (Multimodal — 32 Bins Polares Softmax):**
+   - Trocamos o movimento para classificação sobre **16 ângulos × 2 raios = 32 classes polares** (`CrossEntropyLoss`), preservando desvios multimodais nítidos (`move_top3 = 35,4%`, `weapon_acc = 86,4%`).
+   - Resultado: **`alphazero-native` saltou +111 Elo (`58,3% → 68,3%` winrate)** em 1.092 jogos!
+
+3. **Policy v3 (Target-Relative Aiming + 32 Bins Polares):**
+   - Em vez de prever `(tx, ty)` no mapa inteiro (~90 px de erro), a rede escolhe qual dos 3 inimigos mirar (`tgt_acc = 64,4%`) + um ajuste fino relativo (`±80 px`).
+   - O erro médio de mira caiu quase **3× (de ~90 px para 33,1 px)**, elevando a winrate esperada do `alphazero-native` contra o Meta-Nash de **16,7% para 42,3%** (`69,2%` de winrate geral, `46%` contra `nnue-v2-native` e `nnue-v3-h2`).
+
+### Conclusão Científica — Quando vale ir para GPU?
+- **Por que `policy-pure` (imitação pura sem busca) parou em ~650–700 Elo:** mesmo com 33 px de erro de mira, a hitbox da nave tem apenas **~26 px** e a rede decide cada nave isoladamente (sem simular colisões conjuntas nem trajetória exata de torpedos).
+- **Equilíbrio atual da liga (1.092 partidas Rapid `150 ms`):** `nnue-v2-native` (**44,2%**), `rhea-do-native` (**28,3%**) e `nnue-v3-h2` (**27,4%**, vencendo `rhea-do-native` por **71% × 29%**) dividem 99,9% do Meta-Nash.
+- **Próximo salto (fronteira de GPU / RL real):** substituir *Behavior Cloning* por **PPO Self-Play real** (otimizando vitórias diretamente, não imitando uma estratégia mista) com arquitetura **Entity Self-Attention** conjunta para as 3 naves — aí sim GPU acelera 10×–30×!
 
 ---
 
