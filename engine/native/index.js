@@ -185,6 +185,7 @@ function run_double_oracle_native({
   pop_size = 16,
   top_k = 6,
   horizon = 1,
+  threads = 1,
 }) {
   if (!native) throw new Error('Addon nativo C++ não compilado');
   const enemy_team = team === 1 ? 2 : 1;
@@ -208,7 +209,8 @@ function run_double_oracle_native({
     time_budget_ms,
     seed | 0,
     pop_size,
-    top_k
+    top_k,
+    threads
   );
 
   const plans = [];

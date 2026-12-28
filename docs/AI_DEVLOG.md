@@ -143,7 +143,9 @@ Construímos a camada Python + PyTorch (`.venv` CPU-only) e coletamos **23.006 d
 ### Conclusão Científica — Quando vale ir para GPU?
 - **Por que `policy-pure` (imitação pura sem busca) parou em ~650–700 Elo:** mesmo com 33 px de erro de mira, a hitbox da nave tem apenas **~26 px** e a rede decide cada nave isoladamente (sem simular colisões conjuntas nem trajetória exata de torpedos).
 - **Equilíbrio atual da liga (1.092 partidas Rapid `150 ms`):** `nnue-v2-native` (**44,2%**), `rhea-do-native` (**28,3%**) e `nnue-v3-h2` (**27,4%**, vencendo `rhea-do-native` por **71% × 29%**) dividem 99,9% do Meta-Nash.
-- **Próximo salto (fronteira de GPU / RL real):** substituir *Behavior Cloning* por **PPO Self-Play real** (otimizando vitórias diretamente, não imitando uma estratégia mista) com arquitetura **Entity Self-Attention** conjunta para as 3 naves — aí sim GPU acelera 10×–30×!
+- **Próximo salto (fronteira de GPU / RL real — infraestrutura já pronta):**
+  - **OpenMP multi-thread no C++17:** ativamos `#pragma omp parallel for` em `runDoubleOracle` (com `threads` configurável) — atingindo **49.112 simulações/s em 8 threads** (3× mais rápido que 1 thread no mesmo turno).
+  - **PPO Entity Self-Attention (`agents/rl/ppo_selfplay.py`, 74.727 parâmetros, auto-detecta CUDA/CPU):** arquitetura *Transformer Encoder* sobre as 6 naves com ações conjuntas (32 bins polares + 3 alvos + 3 armas por nave), validada end-to-end em CPU (~30 episódios/s) e pronta para treinos longos em GPU!
 
 ---
 

@@ -6,6 +6,9 @@
 #include <array>
 #include <vector>
 #include <chrono>
+#ifdef _OPENMP
+#include <omp.h>
+#endif
 
 namespace thor {
 
@@ -1122,11 +1125,11 @@ static napi_value napi_simulate_turn(napi_env env, napi_callback_info info) {
   return args[0];
 }
 
-// runDoubleOracle(stateF64, seedsMyF64, seedsOppF64, weightsF64, nnSizesI32, nnParamsF32, nnBlend, team, budgetMs, seed, popSize, topK)
+// runDoubleOracle(stateF64, seedsMyF64, seedsOppF64, weightsF64, nnSizesI32, nnParamsF32, nnBlend, team, budgetMs, seed, popSize, topK, [threads])
 // Returns { plans: Float64Array(topK*21), matrix: Float64Array(topK*topM), topK, topM, evals }
 static napi_value napi_run_double_oracle(napi_env env, napi_callback_info info) {
-  size_t argc = 12;
-  napi_value args[12];
+  size_t argc = 13;
+  napi_value args[13];
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
 
   double *st_ptr, *my_ptr, *opp_ptr, *w_ptr;
@@ -1155,13 +1158,15 @@ static napi_value napi_run_double_oracle(napi_env env, napi_callback_info info) 
     nn.blend = nn_blend;
   }
 
-  int32_t team = 1, seed = 1, pop_size = 16, top_k = 6;
+  int32_t team = 1, seed = 1, pop_size = 16, top_k = 6, threads = 1;
   double budget_ms = 50.0;
   napi_get_value_int32(env, args[7], &team);
   napi_get_value_double(env, args[8], &budget_ms);
   napi_get_value_int32(env, args[9], &seed);
   napi_get_value_int32(env, args[10], &pop_size);
   napi_get_value_int32(env, args[11], &top_k);
+  if (argc >= 13) napi_get_value_int32(env, args[12], &threads);
+  threads = std::max(1, std::min(16, threads));
 
   const int enemy_team = (team == 1) ? 2 : 1;
   const thor::State base_st = thor::unpack_state(st_ptr);
@@ -1193,14 +1198,17 @@ static napi_value napi_run_double_oracle(napi_env env, napi_callback_info info) 
   };
 
   int evals = 0;
-  auto sim_score = [&](const thor::TeamPlan& my_p, const thor::TeamPlan& opp_p) {
+  auto sim_score_pure = [&](const thor::TeamPlan& my_p, const thor::TeamPlan& opp_p) {
     thor::State sim = base_st;
     thor::Move combined[7];
     if (team == 1) thor::combine_moves(my_p, opp_p, combined);
     else thor::combine_moves(opp_p, my_p, combined);
     thor::resolve_turn(sim, combined);
-    evals += 1;
     return thor::evaluate_state_cpp(sim, team, w, nn);
+  };
+  auto sim_score = [&](const thor::TeamPlan& my_p, const thor::TeamPlan& opp_p) {
+    evals += 1;
+    return sim_score_pure(my_p, opp_p);
   };
 
   struct ScoredPlan {
@@ -1211,40 +1219,57 @@ static napi_value napi_run_double_oracle(napi_env env, napi_callback_info info) 
   // Phase 1: Evolve our population against initial opponent pool
   std::vector<ScoredPlan> pop;
   pop.reserve(pop_size);
-  auto eval_my = [&](const thor::TeamPlan& p) {
+  auto eval_my_pure = [&](const thor::TeamPlan& p) {
     double mn = 1e18, sm = 0.0;
     for (const auto& op : opp_pool) {
-      const double v = sim_score(p, op);
+      const double v = sim_score_pure(p, op);
       if (v < mn) mn = v;
       sm += v;
     }
     return 0.65 * mn + 0.35 * (sm / std::max<size_t>(1, opp_pool.size()));
   };
+  auto eval_my = [&](const thor::TeamPlan& p) {
+    evals += static_cast<int>(opp_pool.size());
+    return eval_my_pure(p);
+  };
 
+  std::vector<thor::TeamPlan> init_plans(pop_size);
   for (int i = 0; i < pop_size; ++i) {
-    if (i >= 3 && elapsed_ms() > deadline_ms * 0.65) break;
-    thor::TeamPlan p = (i < n_my_seeds)
+    init_plans[i] = (i < n_my_seeds)
       ? my_seeds[i]
       : thor::mutate_plan(base_st, team, my_seeds[i % n_my_seeds], 52.0, 32.0, rng);
-    pop.push_back({p, eval_my(p)});
   }
+  pop.resize(pop_size);
+  #pragma omp parallel for schedule(dynamic) if(threads > 1) num_threads(threads)
+  for (int i = 0; i < pop_size; ++i) {
+    pop[i] = {init_plans[i], eval_my_pure(init_plans[i])};
+  }
+  evals += pop_size * static_cast<int>(opp_pool.size());
   std::sort(pop.begin(), pop.end(), [](const ScoredPlan& a, const ScoredPlan& b) { return a.fitness > b.fitness; });
 
   // Alternating Double Oracle waves: evolve our plans, then evolve best counter-response for opponent!
-  for (int wave = 0; wave < 3 && elapsed_ms() < deadline_ms * 0.78; ++wave) {
-    // 2a: Evolve our plans for 3 generations
+  const int max_waves = (threads > 1) ? 4 : 3;
+  for (int wave = 0; wave < max_waves && elapsed_ms() < deadline_ms * 0.78; ++wave) {
     for (int gen = 0; gen < 3 && elapsed_ms() < deadline_ms * 0.75; ++gen) {
       const double sp = std::max(10.0, 48.0 * std::pow(0.78, wave * 3 + gen));
       const double sa = std::max(6.0, 30.0 * std::pow(0.78, wave * 3 + gen));
       const int elite = std::max(2, static_cast<int>(pop.size()) / 3);
       std::vector<ScoredPlan> next_pop(pop.begin(), pop.begin() + elite);
-      while (static_cast<int>(next_pop.size()) < pop_size && elapsed_ms() < deadline_ms * 0.75) {
+      const int n_children = std::max(0, pop_size - elite);
+      std::vector<thor::TeamPlan> children(n_children);
+      for (int c = 0; c < n_children; ++c) {
         const auto& p1 = pop[static_cast<int>(rng.next() * elite) % elite].plan;
         const int r2_max = std::min<int>(pop.size(), elite + 4);
         const auto& p2 = pop[static_cast<int>(rng.next() * r2_max) % r2_max].plan;
-        auto child = thor::mutate_plan(base_st, team, thor::crossover_plan(p1, p2, rng), sp, sa, rng);
-        next_pop.push_back({child, eval_my(child)});
+        children[c] = thor::mutate_plan(base_st, team, thor::crossover_plan(p1, p2, rng), sp, sa, rng);
       }
+      std::vector<double> child_fit(n_children, 0.0);
+      #pragma omp parallel for schedule(dynamic) if(threads > 1) num_threads(threads)
+      for (int c = 0; c < n_children; ++c) {
+        child_fit[c] = eval_my_pure(children[c]);
+      }
+      evals += n_children * static_cast<int>(opp_pool.size());
+      for (int c = 0; c < n_children; ++c) next_pop.push_back({children[c], child_fit[c]});
       pop = std::move(next_pop);
       std::sort(pop.begin(), pop.end(), [](const ScoredPlan& a, const ScoredPlan& b) { return a.fitness > b.fitness; });
     }

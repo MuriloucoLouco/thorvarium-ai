@@ -32,6 +32,13 @@ npm run bench
 npm run train:es -- --gens 6 --pop 16 --pairs 2
 npm run train:loadouts -- --gens 4 --pop 12 --pairs 2
 npm run train:nnue:v2 -- --iters 2 --games 400 --epochs 30
+npm run train:nnue:v3 -- --iters 2 --games 600 --epochs 32
+npm run distill:hardcore
+
+# Deep Learning / RL (Python + PyTorch em .venv; GPU-ready via CUDA/CPU)
+npm run collect:policy -- 400 35
+npm run train:policy -- --epochs 45
+npm run train:ppo -- --updates 100 --steps-per-update 512 --opponent legacy-dificil
 
 # Torneio round-robin paralelo com partidas espelhadas (Elo + Glicko-2 + Nash Matrix)
 npm run tournament -- --pairs 4 --budget 50
