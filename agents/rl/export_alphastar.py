@@ -1,0 +1,44 @@
+import json
+import os
+import sys
+import numpy as np
+import torch
+
+
+def export_checkpoint(
+    in_pt: str = "models/alphastar_v1.pt",
+    out_bin: str = "models/alphastar_v1.bin",
+    out_json: str = "models/alphastar_v1.json",
+):
+    ck = torch.load(in_pt, map_location="cpu", weights_only=False)
+    sd = ck["state_dict"]
+    tensors = {}
+    chunks = []
+    offset = 0
+    for k, v in sd.items():
+        arr = v.detach().cpu().float().contiguous().numpy().reshape(-1)
+        tensors[k] = {"offset": offset, "shape": list(v.shape), "len": int(arr.size)}
+        chunks.append(arr)
+        offset += int(arr.size)
+
+    flat = np.concatenate(chunks).astype("<f4")
+    os.makedirs(os.path.dirname(out_bin) or ".", exist_ok=True)
+    flat.tofile(out_bin)
+    meta = {
+        "version": int(ck.get("version", 2)),
+        "update": int(ck.get("update", 0)),
+        "total_steps": int(ck.get("total_steps", 0)),
+        "stage": int(ck.get("stage", 0)),
+        "league_gen": int(ck.get("league_gen", 0)),
+        "params": int(offset),
+        "bin_file": os.path.basename(out_bin),
+        "tensors": tensors,
+    }
+    with open(out_json, "w", encoding="utf-8") as f:
+        json.dump(meta, f, indent=2)
+    print(f"Exportado {offset:,} floats ({flat.nbytes / 1024 / 1024:.2f} MB) -> {out_bin} + {out_json}")
+
+
+if __name__ == "__main__":
+    in_p = sys.argv[1] if len(sys.argv) > 1 else "models/alphastar_v1.pt"
+    export_checkpoint(in_p)
