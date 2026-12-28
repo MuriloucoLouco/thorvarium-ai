@@ -22,5 +22,5 @@ PYTHONPATH=. .venv/bin/python gpu_pack/train_gpu_league.py --minutes 45 --resume
 ```
 
 ## Saídas geradas
-- `models/alphastar_v1.pt`: checkpoint completo da rede (~1,8 MB).
-- `gpu_pack/training_metrics.csv`: curvas de `steps/s`, `winrate`, `avg_rew` e `loss` prontas para gráficos.
+- `models/alphastar_v1.pt`: checkpoint completo da rede (~1,8 MB, currículo em 4 estágios: `facil -> medio -> dificil -> meta_m5_mix` com `3× Model 5`).
+- `gpu_pack/training_metrics.csv`: curvas de `steps/s`, `winrate`, `avg_rew`, `loss`, `kl` e `entropy` prontas para gráficos.

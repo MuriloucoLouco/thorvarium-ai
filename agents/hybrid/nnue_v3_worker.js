@@ -1,17 +1,36 @@
 'use strict';
 
 const { parentPort, workerData } = require('node:worker_threads');
-const { BattleEngine, sanitize_moves, mulberry32 } = require('../../engine/js/index.js');
+const { BattleEngine, WEAPONS, generate_scenario, sanitize_moves, mulberry32 } = require('../../engine/js/index.js');
 const { extract_state_features_v3 } = require('./nn_core.js');
 const { evaluate_state, DEFAULT_WEIGHTS } = require('../search/tactical_eval.js');
 const { create_rhea_double_oracle_agent } = require('../search/rhea_double_oracle.js');
 const { create_evolved_nash_agent } = require('../search/evolved_nash.js');
 const { create_legacy_agent } = require('../baselines/index.js');
 
-async function play_and_collect(agent1, agent2, seed, time_budget_ms, weights) {
+function make_tank_grenade_choices(equipe, rng) {
+  return {
+    equipe,
+    raca: 1,
+    scenario: generate_scenario(rng() < 0.75 ? 1 : 0, rng),
+    ships: [
+      { model: 5, arma1: WEAPONS.LASER, arma2: WEAPONS.GRENADE },
+      { model: 5, arma1: WEAPONS.LASER, arma2: WEAPONS.GRENADE },
+      { model: 5, arma1: WEAPONS.LASER, arma2: WEAPONS.GRENADE },
+    ],
+  };
+}
+
+async function play_and_collect(agent1, agent2, seed, time_budget_ms, weights, force_tank_team = 0) {
   const rng = mulberry32(seed);
-  const c1 = await agent1.choose_loadout({ equipe: 1, seed: seed * 31 + 1, time_budget_ms, rng });
-  const c2 = await agent2.choose_loadout({ equipe: 2, seed: seed * 31 + 2, time_budget_ms, rng });
+  const c1 =
+    force_tank_team === 1
+      ? make_tank_grenade_choices(1, rng)
+      : await agent1.choose_loadout({ equipe: 1, seed: seed * 31 + 1, time_budget_ms, rng });
+  const c2 =
+    force_tank_team === 2
+      ? make_tank_grenade_choices(2, rng)
+      : await agent2.choose_loadout({ equipe: 2, seed: seed * 31 + 2, time_budget_ms, rng });
   c1.equipe = 1;
   c2.equipe = 2;
 
@@ -90,7 +109,9 @@ async function run() {
     const s = seeds[i];
     const a1 = pool[i % 2];
     const a2 = i % 3 === 0 ? pool[2 + (i % 2)] : pool[(i + 1) % 2];
-    const samples = await play_and_collect(a1, a2, s, time_budget_ms, w);
+    // 25% das partidas forçam a frota humana meta 3x Model 5 (3600 HP + Granada em Asteroides)
+    const force_tank = i % 4 === 0 ? (i % 8 === 0 ? 1 : 2) : 0;
+    const samples = await play_and_collect(a1, a2, s, time_budget_ms, w, force_tank);
     for (const item of samples) all_samples.push(item);
   }
   parentPort.postMessage(all_samples);

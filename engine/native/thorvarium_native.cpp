@@ -1679,7 +1679,7 @@ static napi_value napi_run_double_oracle_h2(napi_env env, napi_callback_info inf
       const bool has_torp = (s.arma1 == thor::W_TORPEDO || s.arma2 == thor::W_TORPEDO);
       const bool has_gran = (s.arma1 == thor::W_GRENADE || s.arma2 == thor::W_GRENADE);
 
-      if (has_emp && !es.disabled && d <= s.speed + 48.0) {
+      if (has_emp && !es.disabled && d <= s.speed + 55.0) {
         // Rush into EMP range and stun!
         const double step = std::min(s.speed, std::max(0.0, d - 28.0));
         tp.m[k].x = s.x + std::cos(ang) * step;
@@ -1688,15 +1688,17 @@ static napi_value napi_run_double_oracle_h2(napi_env env, napi_callback_info inf
         tp.m[k].ty = es.y;
         tp.m[k].arma = thor::W_EMP;
       } else {
-        const double strafe = ang + ((k % 2 == 0) ? 1.15 : -1.15);
-        const double step = s.speed * 0.72;
+        const double strafe = ang + ((k % 2 == 0) ? 1.25 : -1.25);
+        const double step = s.speed * 0.80;
         tp.m[k].x = s.x + std::cos(strafe) * step;
         tp.m[k].y = s.y + std::sin(strafe) * step;
         tp.m[k].tx = es.x;
         tp.m[k].ty = es.y;
-        if (has_laser) tp.m[k].arma = thor::W_LASER;
-        else if (has_torp && d < 380.0) tp.m[k].arma = thor::W_TORPEDO;
+        if (st.cenario == 1 && has_gran) tp.m[k].arma = thor::W_GRENADE;
+        else if (has_laser) tp.m[k].arma = thor::W_LASER;
+        else if (has_torp && d < 380.0 && st.cenario != 1) tp.m[k].arma = thor::W_TORPEDO;
         else if (has_gran) tp.m[k].arma = thor::W_GRENADE;
+        else if (has_torp && d < 380.0) tp.m[k].arma = thor::W_TORPEDO;
         else tp.m[k].arma = s.arma1;
       }
     }

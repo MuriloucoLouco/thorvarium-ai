@@ -21,8 +21,8 @@ def main():
     rng = np.random.default_rng(1)
     t0 = time.time()
     for s in range(50):
-        act = np.stack([rng.integers(0, 32, (32, 3)), rng.integers(0, 3, (32, 3)), rng.integers(1, 3, (32, 3))], axis=-1)
-        obs, rew, done, win = env.step(act, opp_mode=2, next_seed=100 + s * 32)
+        act = np.stack([rng.integers(0, 32, (32, 3)), rng.integers(0, 3, (32, 3)), rng.integers(0, 2, (32, 3))], axis=-1)
+        obs, rew, done, win = env.step(act, opp_mode=3, next_seed=100 + s * 32)
     sps = int((50 * 32) / max(1e-4, time.time() - t0))
     env.close()
     print(f"[2/4] libthorvarium_py.so OK ({sps:,} steps/s em 4 threads)")

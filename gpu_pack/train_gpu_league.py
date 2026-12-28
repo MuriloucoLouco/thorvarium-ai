@@ -10,7 +10,7 @@ from gpu_pack.model import ThorvariumAlphaStarNet
 from gpu_pack.native_env import NativeVecThorvariumEnv
 
 
-STAGE_NAMES = {0: "facil", 1: "medio", 2: "dificil"}
+STAGE_NAMES = {0: "facil", 1: "medio", 2: "dificil", 3: "meta_m5_mix"}
 
 
 def train_gpu_league(
@@ -49,6 +49,7 @@ def train_gpu_league(
         stage = int(ckpt.get("stage", 0))
         print(f"[RESUME] Retomando de update={start_upd}, steps={total_steps}, stage={STAGE_NAMES[stage]}")
 
+    initial_steps = total_steps
     params = sum(p.numel() for p in model.parameters())
     print(
         f"Iniciando ThorvariumAlphaStarNet ({params:,} params) em device={device} "
@@ -60,13 +61,13 @@ def train_gpu_league(
     deadline = t0 + max(0.1, minutes * 60.0)
     last_ckpt_t = t0
 
-    os.makedirs(os.path.dirname(metrics_csv), exist_ok=True)
-    os.makedirs(os.path.dirname(out_ckpt), exist_ok=True)
+    os.makedirs(os.path.dirname(metrics_csv) or ".", exist_ok=True)
+    os.makedirs(os.path.dirname(out_ckpt) or ".", exist_ok=True)
     write_header = not (resume and os.path.exists(metrics_csv))
     csv_f = open(metrics_csv, "a" if resume else "w", newline="", encoding="utf-8")
     writer = csv.writer(csv_f)
     if write_header:
-        writer.writerow(["update", "steps", "elapsed_s", "steps_per_s", "stage", "episodes", "winrate", "avg_rew", "loss"])
+        writer.writerow(["update", "steps", "elapsed_s", "steps_per_s", "stage", "episodes", "winrate", "avg_rew", "loss", "kl", "entropy"])
 
     seed_ctr = 1000 + start_upd * 100
     obs_np = env.reset(opp_mode=stage, base_seed=seed_ctr)
@@ -121,11 +122,14 @@ def train_gpu_league(
                 upd_wins += int((win > 0).sum())
                 obs_np = nxt_obs
 
-            # GAE(lambda=0.95, gamma=0.99)
+            # Bootstrap correto do último estado V(s_T) para GAE(lambda=0.95, gamma=0.99)
+            with torch.no_grad(), torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                last_val = model.value(torch.from_numpy(obs_np).to(device, non_blocking=True)).float().cpu().numpy()
+
             adv = np.zeros((T, N), dtype=np.float32)
             last_gae = np.zeros(N, dtype=np.float32)
             for t in reversed(range(T)):
-                next_val = val_buf[t + 1] if t + 1 < T else np.zeros(N, dtype=np.float32)
+                next_val = val_buf[t + 1] if t + 1 < T else last_val
                 non_term = 1.0 - done_buf[t]
                 delta = rew_buf[t] + 0.99 * next_val * non_term - val_buf[t]
                 last_gae = delta + 0.99 * 0.95 * non_term * last_gae
@@ -142,17 +146,18 @@ def train_gpu_league(
 
             model.train()
             mb_size = 512 if device.type == "cuda" else 256
-            last_loss = 0.0
+            last_loss, last_kl, last_ent = 0.0, 0.0, 0.0
             for _ in range(4):
                 perm = torch.randperm(B, device=device)
                 for start in range(0, B, mb_size):
                     idx = perm[start : start + mb_size]
                     with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
                         lp, ent, v = model.evaluate(b_obs[idx], b_act[idx])
-                        ratio = torch.exp(lp - b_old_lp[idx])
+                        log_ratio = lp - b_old_lp[idx]
+                        ratio = torch.exp(log_ratio)
                         s1 = ratio * b_adv[idx]
                         s2 = torch.clamp(ratio, 0.8, 1.2) * b_adv[idx]
-                        loss = -torch.min(s1, s2).mean() + 0.5 * ((v - b_ret[idx]) ** 2).mean() - 0.012 * ent.mean()
+                        loss = -torch.min(s1, s2).mean() + 0.5 * ((v - b_ret[idx]) ** 2).mean() - 0.01 * ent.mean()
                     opt.zero_grad(set_to_none=True)
                     if scaler.is_enabled():
                         scaler.scale(loss).backward()
@@ -165,20 +170,26 @@ def train_gpu_league(
                         nn.utils.clip_grad_norm_(model.parameters(), 0.5)
                         opt.step()
                     last_loss = float(loss.item())
+                    last_kl = float(((ratio - 1.0) - log_ratio).mean().item())
+                    last_ent = float(ent.mean().item())
 
             elapsed = time.time() - t0
-            sps = int((total_steps - (start_upd * B if resume else 0)) / max(0.01, elapsed))
+            sps = int((total_steps - initial_steps) / max(0.01, elapsed))
             wr = (upd_wins / max(1, upd_eps)) * 100.0
-            writer.writerow([upd, total_steps, round(elapsed, 1), sps, STAGE_NAMES[stage], upd_eps, round(wr, 2), round(float(rew_buf.mean()), 4), round(last_loss, 4)])
+            writer.writerow([
+                upd, total_steps, round(elapsed, 1), sps, STAGE_NAMES[stage],
+                upd_eps, round(wr, 2), round(float(rew_buf.mean()), 4),
+                round(last_loss, 4), round(last_kl, 4), round(last_ent, 3),
+            ])
             csv_f.flush()
 
             if upd == 1 or upd % 5 == 0 or upd == start_upd + max_updates:
                 print(
                     f"[AlphaStar-PPO upd {upd} | {STAGE_NAMES[stage]}] steps={total_steps:,} ({sps:,}/s) "
-                    f"eps={upd_eps} winrate={wr:.1f}% loss={last_loss:.3f} elapsed={elapsed:.1f}s"
+                    f"eps={upd_eps} winrate={wr:.1f}% loss={last_loss:.3f} kl={last_kl:.4f} ent={last_ent:.2f} elapsed={elapsed:.1f}s"
                 )
 
-            if stage < 2 and upd_eps >= 40 and wr >= 75.0:
+            if stage < 3 and upd_eps >= 40 and wr >= 75.0:
                 stage += 1
                 best_stage_wr = 0.0
                 print(f">>> [CURRICULUM] Dominou estágio anterior ({wr:.1f}%)! Avançando para {STAGE_NAMES[stage]}")

@@ -126,8 +126,24 @@ async function train_evolved_loadouts({
   const rng = mulberry32(seed);
   const t0 = performance.now();
 
-  // Inclui composições tanque com Laser (estilo humano de alto HP) no seed e Hall of Fame
+  // Inclui composições tanque com Laser/Granada (incluindo o meta humano 3x Model 5 = 3600 HP) no seed e Hall of Fame
   const HUMAN_LASER_SEEDS = [
+    normalize_loadout({
+      cenario: 1,
+      ships: [
+        { model: 5, arma1: WEAPONS.LASER, arma2: WEAPONS.GRENADE },
+        { model: 5, arma1: WEAPONS.LASER, arma2: WEAPONS.GRENADE },
+        { model: 5, arma1: WEAPONS.LASER, arma2: WEAPONS.GRENADE },
+      ],
+    }),
+    normalize_loadout({
+      cenario: 0,
+      ships: [
+        { model: 5, arma1: WEAPONS.LASER, arma2: WEAPONS.GRENADE },
+        { model: 5, arma1: WEAPONS.LASER, arma2: WEAPONS.GRENADE },
+        { model: 5, arma1: WEAPONS.LASER, arma2: WEAPONS.GRENADE },
+      ],
+    }),
     normalize_loadout({
       cenario: 0,
       ships: [

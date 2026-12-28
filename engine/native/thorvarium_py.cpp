@@ -358,11 +358,12 @@ struct VecPool {
   std::vector<EnvSlot> envs;
 };
 
-static const int PRESET_LOADOUTS[4][3][3] = {
+static const int PRESET_LOADOUTS[5][3][3] = {
   {{3, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_SHIELD}},
   {{2, W_EMP, W_TORPEDO}, {3, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_SHIELD}},
   {{2, W_CLOAK, W_TORPEDO}, {3, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}},
   {{5, W_LASER, W_GRENADE}, {3, W_TORPEDO, W_LASER}, {3, W_TORPEDO, W_SHIELD}},
+  {{5, W_LASER, W_GRENADE}, {5, W_LASER, W_GRENADE}, {5, W_LASER, W_GRENADE}},
 };
 
 static constexpr double SPAWN_X[7] = {0, ARENA_MIN_X + 61, ARENA_MIN_X, ARENA_MIN_X, ARENA_MAX_X - 61, ARENA_MAX_X, ARENA_MAX_X};
@@ -387,8 +388,8 @@ void reset_env_slot(EnvSlot& slot, uint32_t seed, int opp_mode, int team) {
       st.asteroids[k] = {ax, ay, fr, {ax + af.tx, ax + af.tx + 95.5 * af.sx, ay + af.ty, ay + af.ty + 71.6 * af.sy}};
     }
   }
-  const int l1 = slot.rng.rand_int(0, 3);
-  const int l2 = slot.rng.rand_int(0, 3);
+  const int l1 = slot.rng.rand_int(0, 4);
+  const int l2 = (opp_mode >= 3 && slot.rng.next() < 0.45) ? 4 : slot.rng.rand_int(0, 4);
   for (int i = 1; i <= 6; ++i) {
     const int tm = (i <= 3) ? 1 : 2;
     const int idx = (i - 1) % 3;
@@ -459,10 +460,10 @@ void write_obs_12x16(const EnvSlot& slot, float* out) {
 void build_bot_opponent_moves(const State& st, int opp_team, int mode, Rng& rng, Move out[7]) {
   const int base = (opp_team == 1) ? 1 : 4;
   const int tgt_base = (opp_team == 1) ? 4 : 1;
-  const double jitter = (mode == 0) ? 85.0 : (mode == 1) ? 35.0 : 4.0;
-  const double lead = (mode == 0) ? 0.0 : (mode == 1) ? 0.08 : 0.16;
+  const double jitter = (mode == 0) ? 85.0 : (mode == 1) ? 35.0 : (mode == 2) ? 4.0 : 1.5;
+  const double lead = (mode == 0) ? 0.0 : (mode == 1) ? 0.08 : (mode == 2) ? 0.16 : 0.25;
 
-  // Focus target for dificil
+  // Focus target for dificil / meta_m5_mix
   int focus = -1; double best_hp = 1e18;
   for (int e = 0; e < 3; ++e) {
     const Ship& es = st.ships[tgt_base + e];
@@ -496,8 +497,16 @@ void build_bot_opponent_moves(const State& st, int opp_team, int mode, Rng& rng,
     const double tx = std::clamp(std::round(es.x + (es.x - es.prev_x) * lead + (rng.next() - 0.5) * 2.0 * jitter), ARENA_MIN_X, ARENA_MAX_X);
     const double ty = std::clamp(std::round(es.y + (es.y - es.prev_y) * lead + (rng.next() - 0.5) * 2.0 * jitter), ARENA_MIN_Y, ARENA_MAX_Y);
     int arma = (s.arma1 == W_TORPEDO || s.arma2 == W_TORPEDO) ? W_TORPEDO : s.arma1;
-    if (mode == 0 && rng.next() < 0.5) arma = s.arma2;
-    if (arma == W_CLOAK && !s.can_cloak) arma = s.arma1;
+    if (mode >= 3) {
+      const bool has_gren = (s.arma1 == W_GRENADE || s.arma2 == W_GRENADE);
+      const bool has_emp = (s.arma1 == W_EMP || s.arma2 == W_EMP);
+      const double dist_end = std::hypot(es.x - nx, es.y - ny);
+      if (has_emp && dist_end < 65.0) arma = W_EMP;
+      else if (has_gren && (st.cenario == 1 || arma != W_TORPEDO)) arma = W_GRENADE;
+    } else if (mode == 0 && rng.next() < 0.5) {
+      arma = s.arma2;
+    }
+    if (arma == W_CLOAK && !s.can_cloak) arma = (s.arma1 == W_CLOAK) ? s.arma2 : s.arma1;
     out[sid] = {sid, nx, ny, std::round(flash_rotation_deg(tx - nx, ty - ny)), arma, tx, ty, true};
   }
 }
@@ -521,7 +530,7 @@ void decode_agent_actions(const State& st, int team, const int32_t* act_9, Move 
     }
     const int bin = std::clamp(act_9[k * 3 + 0], 0, 31);
     const int ti = std::clamp(act_9[k * 3 + 1], 0, 2);
-    const int ws = std::clamp(act_9[k * 3 + 2], 0, 2);
+    const int ws = std::clamp(act_9[k * 3 + 2], 0, 1);
 
     const double rad = (bin >= 16) ? 0.88 : 0.45;
     const double ang = ((bin % 16) / 16.0) * 2.0 * PI;
@@ -541,8 +550,8 @@ void decode_agent_actions(const State& st, int team, const int32_t* act_9, Move 
     const double tx = std::clamp(std::round(ex + (ex - tgt.prev_x) * 0.15), ARENA_MIN_X, ARENA_MAX_X);
     const double ty = std::clamp(std::round(ey + (ey - tgt.prev_y) * 0.15), ARENA_MIN_Y, ARENA_MAX_Y);
 
-    int arma = (ws == 1) ? s.arma1 : (ws == 2) ? s.arma2 : W_NONE;
-    if (arma == W_CLOAK && !s.can_cloak) arma = (ws == 1) ? s.arma2 : s.arma1;
+    int arma = (ws == 0) ? s.arma1 : s.arma2;
+    if (arma == W_CLOAK && !s.can_cloak) arma = (ws == 0) ? s.arma2 : s.arma1;
     out[sid] = {sid, nx, ny, std::round(flash_rotation_deg(tx - nx, ty - ny)), arma, tx, ty, true};
   }
 }

@@ -200,7 +200,10 @@ function choose_weapon_for_mode(ship, dest, target, enemies, scenario, mode, w) 
 
   const pred = predict_enemy_pos(target, mode === 'static_aim' ? 0 : w.lead_factor);
   const d_target = dist(dest.x, dest.y, pred.tx, pred.ty);
-  const blocked =
+  // Torpedos nascem na posição inicial (ship.x, ship.y) antes do movimento
+  const torp_blocked =
+    scenario && scenario.cenario === 1 && segment_hits_asteroid(ship.x, ship.y, pred.tx, pred.ty, scenario, 6);
+  const laser_blocked =
     scenario && scenario.cenario === 1 && segment_hits_asteroid(dest.x, dest.y, pred.tx, pred.ty, scenario, 4);
 
   // Autodestruição se crítica e perto de inimigo
@@ -219,24 +222,28 @@ function choose_weapon_for_mode(ship, dest, target, enemies, scenario, mode, w) 
     }
   }
 
-  // EMP se perto de inimigo não desabilitado
-  if (has(WEAPONS.EMP) && !target.disabled && d_target <= EMP_RADIUS + 35) {
-    return { arma: WEAPONS.EMP, tx: pred.tx, ty: pred.ty };
+  // EMP se perto de QUALQUER inimigo não desabilitado (especialmente alvos lentos)
+  if (has(WEAPONS.EMP)) {
+    const emp_hit = enemies.some((e) => !e.disabled && dist(dest.x, dest.y, e.x, e.y) <= EMP_RADIUS + 24);
+    if (emp_hit || (!target.disabled && d_target <= EMP_RADIUS + 35)) {
+      return { arma: WEAPONS.EMP, tx: pred.tx, ty: pred.ty };
+    }
   }
 
-  // Granada atravessa asteroides e pune alvos agrupados
+  // Granada atravessa asteroides e pune alvos agrupados ou lentos
   if (has(WEAPONS.GRENADE)) {
     const cluster = enemies.filter((e) => dist(pred.tx, pred.ty, e.x, e.y) <= GRENADE_RADIUS).length;
-    if (blocked || cluster >= 2 || mode === 'grenade_focus') {
+    if (torp_blocked || cluster >= 2 || mode === 'grenade_focus' || (scenario && scenario.cenario === 1 && target.speed <= 180)) {
       return { arma: WEAPONS.GRENADE, tx: pred.tx, ty: pred.ty };
     }
   }
 
-  // Ordem ofensiva padrão: Torpedo > Granada > Triple > Laser
-  if (!blocked && has(WEAPONS.TORPEDO)) return { arma: WEAPONS.TORPEDO, tx: pred.tx, ty: pred.ty };
+  // Ordem ofensiva padrão: Torpedo (se linha limpa) > Granada > Triple > Laser
+  if (!torp_blocked && has(WEAPONS.TORPEDO)) return { arma: WEAPONS.TORPEDO, tx: pred.tx, ty: pred.ty };
   if (has(WEAPONS.GRENADE)) return { arma: WEAPONS.GRENADE, tx: pred.tx, ty: pred.ty };
-  if (!blocked && has(WEAPONS.TRIPLE_TORPEDO)) return { arma: WEAPONS.TRIPLE_TORPEDO, tx: pred.tx, ty: pred.ty };
-  if (!blocked && has(WEAPONS.LASER)) return { arma: WEAPONS.LASER, tx: pred.tx, ty: pred.ty };
+  if (!torp_blocked && has(WEAPONS.TRIPLE_TORPEDO)) return { arma: WEAPONS.TRIPLE_TORPEDO, tx: pred.tx, ty: pred.ty };
+  if (!laser_blocked && has(WEAPONS.LASER)) return { arma: WEAPONS.LASER, tx: pred.tx, ty: pred.ty };
+  if (has(WEAPONS.LASER)) return { arma: WEAPONS.LASER, tx: pred.tx, ty: pred.ty };
   if (has(WEAPONS.SHIELD)) return { arma: WEAPONS.SHIELD, tx: pred.tx, ty: pred.ty };
   if (has(WEAPONS.CLOAK) && ship.can_cloak) return { arma: WEAPONS.CLOAK, tx: pred.tx, ty: pred.ty };
 
@@ -261,7 +268,8 @@ function generate_candidates(eng, team, K = 8, rng = Math.random, weights = DEFA
     { name: 'focus_strafe_left', target_pick: 'primary', strafe: 1.15, step: w.strafe_dist_ratio, mode: 'offense' },
     { name: 'focus_strafe_right', target_pick: 'primary', strafe: -1.15, step: w.strafe_dist_ratio, mode: 'offense' },
     { name: 'defensive_kite', target_pick: 'primary', strafe: Math.PI, step: w.kite_dist_ratio, mode: 'defensive' },
-    { name: 'rush_emp_grenade', target_pick: 'closest', strafe: 0.15, step: w.rush_dist_ratio, mode: 'grenade_focus' },
+    { name: 'rush_emp_grenade', target_pick: 'closest', strafe: 0.0, step: w.rush_dist_ratio, mode: 'emp_rush' },
+    { name: 'grenade_evade_left', target_pick: 'primary', strafe: 1.55, step: 0.94, mode: 'grenade_focus' },
     { name: 'secondary_switch', target_pick: 'secondary', strafe: 0.9, step: w.strafe_dist_ratio, mode: 'offense' },
     { name: 'static_aim_evade', target_pick: 'primary', strafe: -1.45, step: w.kite_dist_ratio, mode: 'static_aim' },
   ];
@@ -301,7 +309,15 @@ function generate_candidates(eng, team, K = 8, rng = Math.random, weights = DEFA
       }
 
       const base_angle = target ? Math.atan2(target.y - ship.y, target.x - ship.x) : rng() * Math.PI * 2;
-      const dest = pick_safe_destination(ship, base_angle + arch.strafe, arch.step, eng.scenario, planned);
+      let dest;
+      const has_emp = ship.arma1 === WEAPONS.EMP || ship.arma2 === WEAPONS.EMP;
+      if (arch.mode === 'emp_rush' && has_emp && target && !target.disabled) {
+        const d_to_t = dist(ship.x, ship.y, target.x, target.y);
+        const emp_step = clamp(Math.max(0, d_to_t - 32) / Math.max(1, ship.speed), 0.12, 0.96);
+        dest = pick_safe_destination(ship, base_angle, emp_step, eng.scenario, planned);
+      } else {
+        dest = pick_safe_destination(ship, base_angle + arch.strafe, arch.step, eng.scenario, planned);
+      }
       planned.push(dest);
 
       const { arma, tx, ty } = choose_weapon_for_mode(
