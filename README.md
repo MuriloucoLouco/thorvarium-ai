@@ -12,8 +12,10 @@ Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2*
 | `evolved-nash` | Referência rápida (~5–40 ms) | Matriz `12×10` avaliada em C++17 com pesos e loadouts evoluídos + Equilíbrio de Nash |
 | `rhea-do-native` | S-Tier C++17 (OpenMP) | Double Oracle RHEA-Nash em C++17 (co-evolução contínua + Equilíbrio de Nash) |
 | `nnue-v2-native` | Neural Híbrido v2 | Rede neural `44→64→32→1` (`models/nnue_v2.json`, 37 KB) inline em C++17 `-O3` + Double Oracle |
-| `nnue-v3-native` / `nnue-v3-h2` | Campeão Neural v3 (80 features) | Rede neural `80→96→48→1` (`models/nnue_v3.json`, ~90 KB) treinada contra frotas evoluídas e counter `3× Model 5` |
-| `alphazero-native` / `policy-pure` | Deep Learning (PyTorch) | Policy Network v3 (32 bins polares + mira target-relative) como *prior* no Double Oracle |
+| `nnue-v3-native` / `nnue-v3-h2` | Neural Híbrido v3 (80 features) | Rede neural `80→96→48→1` (`models/nnue_v3.json`, ~90 KB) treinada contra frotas evoluídas e counter `3× Model 5` |
+| `alphazero-native` / `policy-pure` | Deep Learning Supervisionado (CPU) | Policy Network v3 (32 bins polares + mira target-relative) como *prior* no Double Oracle |
+| `alphastar-pure` | **Transformer GPU Puro (`1475 Elo`, ~8 ms JS)** | `ThorvariumAlphaStarNet v2` (424k params, `1,62 MB`, 1,18M jogos em Self-Play `g151`) em JS puro, zero GPU/Python em runtime |
+| `alphastar-search` | **Campeão Absoluto (`1628 Elo` / `1805 Glicko-2`, `99,9%` Nash)** | `ThorvariumAlphaStarNet v2` (9 modos de mira preditiva) + busca exata C++17 Double Oracle + NNUE v3 |
 
 *(Abordagens que atingiram teto claro de Elo ou foram estritamente dominadas — `sm-mcts`, `neuro-es`, `nash-matrix`, `rhea`/`rhea-nash` JS e `nnue` v1 — ficam preservadas em [agents/archive/README.md](agents/archive/README.md). O diário completo de decisões técnicas, benchmarks e análises de batalhas está em [docs/AI_DEVLOG.md](docs/AI_DEVLOG.md).)*
 
@@ -47,6 +49,7 @@ npm run collect:policy -- 400 35
 npm run train:policy -- --epochs 45
 npm run preflight:gpu
 npm run train:gpu -- --minutes 45 --num-envs 64 --rollout-steps 64 --threads 8
+PYTHONPATH=. .venv/bin/python agents/rl/export_alphastar.py models/alphastar_v1.pt
 
 # Torneio round-robin paralelo com partidas espelhadas (Elo + Glicko-2 + Nash Matrix)
 npm run tournament -- --pairs 6 --budget 50

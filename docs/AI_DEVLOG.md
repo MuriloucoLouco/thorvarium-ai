@@ -190,6 +190,34 @@ Para viabilizar treinos longos de RL em GPU NVIDIA (ex.: RTX 4060 / 5060) sem o 
 
 ---
 
+## Ato 10 — O Primeiro Treino em GPU (1,18M Jogos, Geração 151) e o Salto para 1628 Elo / 1805 Glicko-2
+
+Antes do treino em GPU, elevamos o `gpu_pack/` para **v2** removendo os dois tetos artificiais:
+1. **9 modos de mira preditiva (`aim_head`):** mira direta, 3 níveis de *velocity lead* (`0.25x / 0.55x / 0.90x`), 4 desvios perpendiculares anti-strafe (`±45 px / ±95 px`) e anti-kite (`-45 px`), 100% simétricos entre Equipe 1 e Equipe 2.
+2. **Estágio 4 — Liga de Self-Play Real (`selfplay_league`):** adicionamos `vec_get_opp_obs` e `vec_step_selfplay` em `thorvarium_py.cpp`, permitindo que a rede enfrente até 12 snapshots congelados dela mesma (70% recentes / 30% históricos).
+
+### Execução de 45 minutos em GPU NVIDIA CUDA
+- **Volume:** **3.392 updates**, **13.893.632 passos**, **1.187.215 partidas completas** (`5.144 steps/s` sustentados).
+- **Progressão do currículo:** `facil` (14,7s) → `medio` (33,3s) → `dificil` (35,5s) → `meta_m5_mix` (36,3s) → **44,4 minutos de Self-Play puro**, subindo até a **Geração 151 (`g151`)**!
+- **Exportação zero-Python (`agents/rl/export_alphastar.py` + `agents/rl/alphastar_net.js`):** exportamos os 424.239 parâmetros para `models/alphastar_v1.bin` (**1,62 MB**) rodando em JS puro (`Float32Array`, **~8 ms/forward**, paridade `< 3×10⁻⁶` contra PyTorch, zero GPU em runtime).
+
+### Torneio Oficial na Arena (336 partidas | 100 ms/turno | 16 threads)
+
+| # | Agente | Elo | Glicko-2 (±2RD) | Nash% | V-E-D | Winrate |
+| :-: | :--- | ---: | ---: | ---: | :---: | ---: |
+| **1** | **`alphastar-search`** | **1628** | **1805 ± 132** | **99,9%** | **86-2-8** | **90,6%** |
+| **2** | **`alphastar-pure`** | **1475** | **1560 ± 118** | 0,0% | **69-3-24** | **73,4%** |
+| 3 | `hardcore` | 1353 | 1379 ± 112 | 0,0% | 52-6-38 | 57,3% |
+| 4 | `rhea-do-native` | 1242 | 1215 ± 112 | 0,0% | 36-8-52 | 41,7% |
+| 5 | `nnue-v3-native` | 1227 | 1192 ± 112 | 0,0% | 34-8-54 | 39,6% |
+| 6 | `evolved-nash` | 1200 | 1153 ± 114 | 0,0% | 29-11-56 | 35,9% |
+| 7 | `legacy-dificil` | 1000 | 839 ± 128 | 0,0% | 9-4-83 | 11,5% |
+
+- **`alphastar-pure` (zero busca, ~8 ms em 1 thread):** saltou **+814 Elo** sobre a imitação supervisionada (`policy-pure` 661 → **1475 Elo**), fazendo **100%** vs `legacy-dificil`, **100%** vs `rhea-do-native`, **97%** vs `evolved-nash` e **88%** vs `nnue-v3-native`.
+- **`alphastar-search` (Transformer Self-Play + C++17 Double Oracle + NNUE v3):** **#1 absoluto com 99,9% do Meta-Nash**, **90,6% de winrate geral** (`100%` vs `legacy-dificil`, `100%` vs `alphastar-pure`, `88%` vs `nnue-v3-native`, `84%` vs `rhea-do-native`, `75%` vs `hardcore`) e **1805 de Glicko-2**!
+
+---
+
 ## Roteiro Sugerido para o Vídeo no YouTube
 
 | Bloco do Vídeo | Gancho / Narrativa | Visual / Prova Real |
@@ -197,6 +225,6 @@ Para viabilizar treinos longos de RL em GPU NVIDIA (ex.: RTX 4060 / 5060) sem o 
 | **1. Intro (0:00–1:30)** | *"Tentei criar o Stockfish de um jogo Flash de 2005 — mas ele NÃO é por turnos alternados!"* | Explicação visual de jogadas simultâneas + espaço contínuo |
 | **2. A Arena & o Plot Twist (1:30–3:30)** | *"Montei uma Arena científica e descobri que o bot Médio batia no Difícil!"* | Placar do 1º torneio + gráfico de dano Torpedo vs Laser |
 | **3. Batalha de Paradigmas (3:30–6:00)** | *"Testei MCTS, Nash, Evolução, Neuroevolução e NNUE — e quase metade bateu no teto"* | Tabela comparativa + explicação simples do porquê RHEA + Nash venceu |
-| **4. O Salto do C++17 (6:00–8:00)** | *"Reescrevi a física em C++17: 0 erros em 150 turnos e +220 Elo de graça"* | Gráfico de throughput (JS vs C++) + curva de Elo rompendo 1500+ |
-| **5. Humano vs IA Ao Vivo & o Bug de 2005 (8:00–11:30)** | *"Coloquei a IA online, venci com 3× Model 5 de Granada... e descobri um bug de 2005 no SWF!"* | Replay da Batalha #10 (`S6` viva com 200 HP!) + counter `3× M5` + correção (81,3% winrate) |
-| **6. Duas Trilhas & Futuro em GPU (11:30–14:00)** | *"Bot legível de 3 ms pro servidor + simulador C++ de 98 mil steps/s pronto pra RTX"* | Comparação `hardcore` (3 ms) vs `nnue-v3-native` + arquitetura AlphaStar-PPO em GPU |
+| **4. O Salto do C++17 (6:00–8:00)** | *"Reescrevi a física em C++17: 0 erros em 150 turnos e +220 Elo de graça"* | Gráfico de throughput (JS vs C++) + curva de Elo |
+| **5. Humano vs IA Ao Vivo & o Bug de 2005 (8:00–11:00)** | *"Coloquei a IA online, venci com 3× Model 5 de Granada... e descobri um bug de 2005 no SWF!"* | Replay da Batalha #10 (`S6` viva com 200 HP!) + counter `3× M5` |
+| **6. 1,18 Milhão de Jogos na GPU (11:00–14:30)** | *"45 minutos numa RTX, 151 gerações de Self-Play... e a IA destruiu todo mundo (99,9% Nash / 1805 Glicko-2)!"* | Curva `training_metrics.csv` (`g1 → g151`) + placar `alphastar-pure` (1475) e `alphastar-search` (1628 Elo / 1805 Glicko-2) rodando em CPU sem GPU |
