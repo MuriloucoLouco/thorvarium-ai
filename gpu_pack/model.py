@@ -8,8 +8,12 @@ class ThorvariumAlphaStarNet(nn.Module):
     Arquitetura Entity Self-Attention GPU-ready (estilo AlphaStar / OpenAI Five):
       - Entrada: 12 tokens de entidade [B, 12, 16] (3 próprias + 3 inimigas + até 5 asteroides + 1 extra)
       - Slot embedding aprendível + máscara automática de padding quando token[0] == 0
-      - 3 camadas Multi-Head Self-Attention (d_model=128, n_heads=4, ~423k params)
-      - Actor Head conjunta (3 naves próprias): 32 bins polares + 3 alvos (mascarados para inimigos vivos) + 2 armas (arma1/arma2)
+      - 3 camadas Multi-Head Self-Attention (d_model=128, n_heads=4, ~424k params)
+      - Actor Head conjunta (3 naves próprias):
+          * move_head: 32 bins polares
+          * tgt_head: 3 alvos (mascarados para inimigos vivos)
+          * wep_head: 2 slots (arma1 / arma2)
+          * aim_head: 9 modos de mira preditiva (direta, 3x velocity lead, 4x anti-strafe, anti-kite)
       - Mascaramento de log_prob e entropia para naves próprias mortas (zero ruído de gradiente)
       - Critic Head: valor de estado V(s) sobre pooling das entidades ativas
     """
@@ -36,6 +40,7 @@ class ThorvariumAlphaStarNet(nn.Module):
         self.move_head = nn.Linear(d_model, 32)
         self.tgt_head = nn.Linear(d_model, 3)
         self.wep_head = nn.Linear(d_model, 2)
+        self.aim_head = nn.Linear(d_model, 9)
         self.value_head = nn.Sequential(
             nn.Linear(d_model, d_model),
             nn.GELU(),
@@ -43,7 +48,6 @@ class ThorvariumAlphaStarNet(nn.Module):
         )
 
     def forward(self, obs: torch.Tensor):
-        # obs: [B, 12, 16]; obs[..., 0] == 1 se entidade presente
         pad_mask = obs[:, :, 0] < 0.5
         all_pad = pad_mask.all(dim=1)
         if all_pad.any():
@@ -58,9 +62,9 @@ class ThorvariumAlphaStarNet(nn.Module):
         move_logits = self.move_head(own_h).float()
         tgt_logits = self.tgt_head(own_h).float()
         wep_logits = self.wep_head(own_h).float()
+        aim_logits = self.aim_head(own_h).float()
 
-        # Mascara alvos inimigos mortos (evita desperdiçar probabilidade em naves já destruídas)
-        enemy_alive = obs[:, 3:6, 0] > 0.5  # [B, 3]
+        enemy_alive = obs[:, 3:6, 0] > 0.5
         any_enemy = enemy_alive.any(dim=1, keepdim=True)
         safe_enemy = torch.where(any_enemy, enemy_alive, torch.ones_like(enemy_alive))
         tgt_logits = tgt_logits.masked_fill(~safe_enemy.unsqueeze(1), -1e4)
@@ -68,25 +72,25 @@ class ThorvariumAlphaStarNet(nn.Module):
         active = (~pad_mask).float().unsqueeze(-1)
         pooled = (h * active).sum(dim=1) / active.sum(dim=1).clamp(min=1.0)
         val = self.value_head(pooled).squeeze(-1).float()
-        return move_logits, tgt_logits, wep_logits, val
+        return move_logits, tgt_logits, wep_logits, aim_logits, val
 
     def value(self, obs: torch.Tensor) -> torch.Tensor:
-        _, _, _, v = self.forward(obs)
+        _, _, _, _, v = self.forward(obs)
         return v
 
     def act(self, obs: torch.Tensor):
-        ml, tl, wl, v = self.forward(obs)
-        dm, dt, dw = Categorical(logits=ml), Categorical(logits=tl), Categorical(logits=wl)
-        am, at, aw = dm.sample(), dt.sample(), dw.sample()
+        ml, tl, wl, al, v = self.forward(obs)
+        dm, dt, dw, da = Categorical(logits=ml), Categorical(logits=tl), Categorical(logits=wl), Categorical(logits=al)
+        am, at, aw, aa = dm.sample(), dt.sample(), dw.sample(), da.sample()
         own_alive = (obs[:, :3, 0] > 0.5).float()
-        logp = ((dm.log_prob(am) + dt.log_prob(at) + dw.log_prob(aw)) * own_alive).sum(dim=-1)
-        return torch.stack([am, at, aw], dim=-1), logp, v
+        logp = ((dm.log_prob(am) + dt.log_prob(at) + dw.log_prob(aw) + da.log_prob(aa)) * own_alive).sum(dim=-1)
+        return torch.stack([am, at, aw, aa], dim=-1), logp, v
 
     def evaluate(self, obs: torch.Tensor, actions: torch.Tensor):
-        ml, tl, wl, v = self.forward(obs)
-        dm, dt, dw = Categorical(logits=ml), Categorical(logits=tl), Categorical(logits=wl)
-        am, at, aw = actions[:, :, 0], actions[:, :, 1], actions[:, :, 2]
+        ml, tl, wl, al, v = self.forward(obs)
+        dm, dt, dw, da = Categorical(logits=ml), Categorical(logits=tl), Categorical(logits=wl), Categorical(logits=al)
+        am, at, aw, aa = actions[:, :, 0], actions[:, :, 1], actions[:, :, 2], actions[:, :, 3]
         own_alive = (obs[:, :3, 0] > 0.5).float()
-        logp = ((dm.log_prob(am) + dt.log_prob(at) + dw.log_prob(aw)) * own_alive).sum(dim=-1)
-        ent = ((dm.entropy() + dt.entropy() + dw.entropy()) * own_alive).sum(dim=-1)
+        logp = ((dm.log_prob(am) + dt.log_prob(at) + dw.log_prob(aw) + da.log_prob(aa)) * own_alive).sum(dim=-1)
+        ent = ((dm.entropy() + dt.entropy() + dw.entropy() + da.entropy()) * own_alive).sum(dim=-1)
         return logp, ent, v

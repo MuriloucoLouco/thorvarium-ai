@@ -511,8 +511,8 @@ void build_bot_opponent_moves(const State& st, int opp_team, int mode, Rng& rng,
   }
 }
 
-void decode_agent_actions(const State& st, int team, const int32_t* act_9, Move out[7]) {
-  // act_9: 3 ships x [move_bin(0..31), tgt_idx(0..2), weapon_slot(0..2)]
+void decode_agent_actions(const State& st, int team, const int32_t* act_12, Move out[7]) {
+  // act_12: 3 ships x [move_bin(0..31), tgt_idx(0..2), weapon_slot(0..1), aim_mode(0..8)]
   const double flip = (team == 2) ? -1.0 : 1.0;
   const int base = (team == 1) ? 1 : 4;
   const int opp_base = (team == 1) ? 4 : 1;
@@ -528,9 +528,10 @@ void decode_agent_actions(const State& st, int team, const int32_t* act_9, Move 
       out[sid] = {sid, std::round(s.x), std::round(s.y), std::round(s.rotation), W_NONE, std::round(s.x), std::round(s.y), true};
       continue;
     }
-    const int bin = std::clamp(act_9[k * 3 + 0], 0, 31);
-    const int ti = std::clamp(act_9[k * 3 + 1], 0, 2);
-    const int ws = std::clamp(act_9[k * 3 + 2], 0, 1);
+    const int bin = std::clamp(act_12[k * 4 + 0], 0, 31);
+    const int ti = std::clamp(act_12[k * 4 + 1], 0, 2);
+    const int ws = std::clamp(act_12[k * 4 + 2], 0, 1);
+    const int am = std::clamp(act_12[k * 4 + 3], 0, 8);
 
     const double rad = (bin >= 16) ? 0.88 : 0.45;
     const double ang = ((bin % 16) / 16.0) * 2.0 * PI;
@@ -547,8 +548,27 @@ void decode_agent_actions(const State& st, int team, const int32_t* act_9, Move 
     const Ship& tgt = st.ships[tid];
     const double ex = tgt.cloaked ? tgt.prev_x : tgt.x;
     const double ey = tgt.cloaked ? tgt.prev_y : tgt.y;
-    const double tx = std::clamp(std::round(ex + (ex - tgt.prev_x) * 0.15), ARENA_MIN_X, ARENA_MAX_X);
-    const double ty = std::clamp(std::round(ey + (ey - tgt.prev_y) * 0.15), ARENA_MIN_Y, ARENA_MAX_Y);
+    const double vx = ex - tgt.prev_x;
+    const double vy = ey - tgt.prev_y;
+
+    // 9 modos de mira preditiva: 0..3 velocity lead, 4..7 anti-strafe perpendicular, 8 anti-kite
+    double aim_x = ex, aim_y = ey;
+    if (am == 1) { aim_x = ex + vx * 0.25; aim_y = ey + vy * 0.25; }
+    else if (am == 2) { aim_x = ex + vx * 0.55; aim_y = ey + vy * 0.55; }
+    else if (am == 3) { aim_x = ex + vx * 0.90; aim_y = ey + vy * 0.90; }
+    else if (am >= 4) {
+      const double los_x = ex - s.x, los_y = ey - s.y;
+      const double los_d = std::max(1.0, std::hypot(los_x, los_y));
+      const double ux = los_x / los_d, uy = los_y / los_d;
+      const double px = -uy, py = ux; // perpendicular
+      if (am == 4) { aim_x = ex + px * 45.0; aim_y = ey + py * 45.0; }
+      else if (am == 5) { aim_x = ex - px * 45.0; aim_y = ey - py * 45.0; }
+      else if (am == 6) { aim_x = ex + px * 95.0; aim_y = ey + py * 95.0; }
+      else if (am == 7) { aim_x = ex - px * 95.0; aim_y = ey - py * 95.0; }
+      else { aim_x = ex - ux * 45.0; aim_y = ey - uy * 45.0; }
+    }
+    const double tx = std::clamp(std::round(aim_x), ARENA_MIN_X, ARENA_MAX_X);
+    const double ty = std::clamp(std::round(aim_y), ARENA_MIN_Y, ARENA_MAX_Y);
 
     int arma = (ws == 0) ? s.arma1 : s.arma2;
     if (arma == W_CLOAK && !s.can_cloak) arma = (ws == 0) ? s.arma2 : s.arma1;
@@ -587,9 +607,19 @@ THORPY_API void vec_reset(void* handle, int opp_mode, uint32_t base_seed, float*
   }
 }
 
+THORPY_API void vec_get_opp_obs(void* handle, float* opp_obs_out) {
+  auto* pool = static_cast<thorpy::VecPool*>(handle);
+  #pragma omp parallel for schedule(static) if(pool->threads > 1) num_threads(pool->threads)
+  for (int i = 0; i < pool->num_envs; ++i) {
+    thorpy::EnvSlot opp_view = pool->envs[i];
+    opp_view.team = (opp_view.team == 1) ? 2 : 1;
+    thorpy::write_obs_12x16(opp_view, opp_obs_out + i * 192);
+  }
+}
+
 THORPY_API void vec_step(
   void* handle,
-  const int32_t* actions_in, // [num_envs * 9]
+  const int32_t* actions_in, // [num_envs * 12]
   int opp_mode,
   uint32_t next_seed_base,
   float* obs_out,            // [num_envs * 192]
@@ -612,7 +642,7 @@ THORPY_API void vec_step(
 
     thorpy::Move combined[7];
     for (int s = 0; s <= 6; ++s) combined[s].present = false;
-    thorpy::decode_agent_actions(slot.st, tm, actions_in + i * 9, combined);
+    thorpy::decode_agent_actions(slot.st, tm, actions_in + i * 12, combined);
     thorpy::build_bot_opponent_moves(slot.st, opp_tm, opp_mode, slot.rng, combined);
     thorpy::resolve_turn(slot.st, combined);
 
@@ -629,6 +659,57 @@ THORPY_API void vec_step(
       if ((tm == 1 && slot.st.outcome == 1) || (tm == 2 && slot.st.outcome == 2)) { reward += 1.0f; win = 1; }
       else if ((tm == 1 && slot.st.outcome == 2) || (tm == 2 && slot.st.outcome == 1)) { reward -= 1.0f; win = -1; }
       thorpy::reset_env_slot(slot, next_seed_base + static_cast<uint32_t>(i) * 31u, opp_mode, (tm == 1) ? 2 : 1);
+    }
+
+    thorpy::write_obs_12x16(slot, obs_out + i * 192);
+    rew_out[i] = reward;
+    done_out[i] = done ? 1 : 0;
+    win_out[i] = win;
+  }
+}
+
+THORPY_API void vec_step_selfplay(
+  void* handle,
+  const int32_t* own_actions_in, // [num_envs * 12]
+  const int32_t* opp_actions_in, // [num_envs * 12]
+  uint32_t next_seed_base,
+  float* obs_out,                // [num_envs * 192]
+  float* rew_out,                // [num_envs]
+  int32_t* done_out,             // [num_envs]
+  int32_t* win_out               // [num_envs]
+) {
+  auto* pool = static_cast<thorpy::VecPool*>(handle);
+  #pragma omp parallel for schedule(static) if(pool->threads > 1) num_threads(pool->threads)
+  for (int i = 0; i < pool->num_envs; ++i) {
+    auto& slot = pool->envs[i];
+    const int tm = slot.team;
+    const int opp_tm = (tm == 1) ? 2 : 1;
+
+    double hp_own_0 = 0.0, hp_opp_0 = 0.0;
+    for (int s = 1; s <= 6; ++s) if (slot.st.ships[s].alive) {
+      if (slot.st.ships[s].team == tm) hp_own_0 += slot.st.ships[s].hp;
+      else hp_opp_0 += slot.st.ships[s].hp;
+    }
+
+    thorpy::Move combined[7];
+    for (int s = 0; s <= 6; ++s) combined[s].present = false;
+    thorpy::decode_agent_actions(slot.st, tm, own_actions_in + i * 12, combined);
+    thorpy::decode_agent_actions(slot.st, opp_tm, opp_actions_in + i * 12, combined);
+    thorpy::resolve_turn(slot.st, combined);
+
+    double hp_own_1 = 0.0, hp_opp_1 = 0.0;
+    for (int s = 1; s <= 6; ++s) if (slot.st.ships[s].alive) {
+      if (slot.st.ships[s].team == tm) hp_own_1 += slot.st.ships[s].hp;
+      else hp_opp_1 += slot.st.ships[s].hp;
+    }
+
+    float reward = static_cast<float>(((hp_opp_0 - hp_opp_1) - (hp_own_0 - hp_own_1)) / 2400.0);
+    const bool done = (slot.st.outcome != 0) || (slot.st.round > 35);
+    int win = 0;
+    if (done) {
+      if ((tm == 1 && slot.st.outcome == 1) || (tm == 2 && slot.st.outcome == 2)) { reward += 1.0f; win = 1; }
+      else if ((tm == 1 && slot.st.outcome == 2) || (tm == 2 && slot.st.outcome == 1)) { reward -= 1.0f; win = -1; }
+      thorpy::reset_env_slot(slot, next_seed_base + static_cast<uint32_t>(i) * 31u, 3, (tm == 1) ? 2 : 1);
     }
 
     thorpy::write_obs_12x16(slot, obs_out + i * 192);
