@@ -558,9 +558,15 @@ void decode_agent_actions(const State& st, int team, const int32_t* act_9, Move 
 
 } // namespace thorpy
 
+#ifdef _WIN32
+#define THORPY_API __declspec(dllexport)
+#else
+#define THORPY_API
+#endif
+
 extern "C" {
 
-void* vec_create(int num_envs, int threads) {
+THORPY_API void* vec_create(int num_envs, int threads) {
   auto* pool = new thorpy::VecPool();
   pool->num_envs = std::max(1, num_envs);
   pool->threads = std::max(1, std::min(16, threads));
@@ -568,11 +574,11 @@ void* vec_create(int num_envs, int threads) {
   return pool;
 }
 
-void vec_destroy(void* handle) {
+THORPY_API void vec_destroy(void* handle) {
   delete static_cast<thorpy::VecPool*>(handle);
 }
 
-void vec_reset(void* handle, int opp_mode, uint32_t base_seed, float* obs_out) {
+THORPY_API void vec_reset(void* handle, int opp_mode, uint32_t base_seed, float* obs_out) {
   auto* pool = static_cast<thorpy::VecPool*>(handle);
   #pragma omp parallel for schedule(static) if(pool->threads > 1) num_threads(pool->threads)
   for (int i = 0; i < pool->num_envs; ++i) {
@@ -581,7 +587,7 @@ void vec_reset(void* handle, int opp_mode, uint32_t base_seed, float* obs_out) {
   }
 }
 
-void vec_step(
+THORPY_API void vec_step(
   void* handle,
   const int32_t* actions_in, // [num_envs * 9]
   int opp_mode,
