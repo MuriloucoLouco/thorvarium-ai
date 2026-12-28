@@ -5,7 +5,7 @@ const { BattleEngine, ARENA, WEAPONS, clamp, flash_rotation_deg, sanitize_moves,
 const { create_agent } = require('../registry.js');
 
 /**
- * Ponte persistente JSONL (stdin/stdout) entre o BattleEngine exato e o treinador PPO em PyTorch.
+ * Ponte vetorizada JSONL (N ambientes paralelos em 1 processo Node) entre BattleEngine e PPO PyTorch.
  * Extrai tokens de entidade [6 naves x 14 features] para arquitetura Entity Self-Attention.
  */
 function extract_entity_tokens(eng, team) {
@@ -17,7 +17,7 @@ function extract_entity_tokens(eng, team) {
 
   const own = eng.get_team_ships(team, false);
   const opp = eng.get_enemy_ships(team, false);
-  const all = [...own, ...opp]; // sempre 6 entidades: [0..2]=own, [3..5]=enemy
+  const all = [...own, ...opp];
 
   return all.map((s, idx) => {
     const is_enemy = idx >= 3;
@@ -30,8 +30,8 @@ function extract_entity_tokens(eng, team) {
       Math.max(0, s.hp) / Math.max(1, s.max_hp || 1000),
       ((sx - cx) / hw) * flip,
       ((sy - cy) / hh) * flip,
-      (((sx - (s.prev_x ?? sx)) / 360)) * flip,
-      (((sy - (s.prev_y ?? sy)) / 360)) * flip,
+      ((sx - (s.prev_x ?? sx)) / 360) * flip,
+      ((sy - (s.prev_y ?? sy)) / 360) * flip,
       (s.speed || 240) / 360,
       s.disabled ? 1 : 0,
       is_enemy ? (s.cloaked ? 1 : 0) : (s.can_cloak ? 1 : 0),
@@ -44,7 +44,6 @@ function extract_entity_tokens(eng, team) {
 }
 
 function decode_joint_action(eng, team, actions) {
-  // actions: [[move_bin(0..31), tgt_idx(0..2), weapon_slot(0..2)], ...] x 3 own ships
   const flip = team === 2 ? -1 : 1;
   const own = eng.get_team_ships(team, false);
   const opp = eng.get_enemy_ships(team, false);
@@ -97,63 +96,88 @@ function decode_joint_action(eng, team, actions) {
 
 const rl = readline.createInterface({ input: process.stdin, terminal: false });
 const opp_cache = new Map();
-let eng = null;
-let opp_agent = null;
-let ppo_team = 1;
-let ep_seed = 1;
+const loadout_src = create_agent('hardcore');
+let envs = [];
 
 function get_opp(id) {
   if (!opp_cache.has(id)) opp_cache.set(id, create_agent(id));
   return opp_cache.get(id);
 }
 
+function reset_slot(slot_idx, seed, opponent_id, team) {
+  const opp_agent = get_opp(opponent_id || 'legacy-facil');
+  const rng = mulberry32(seed);
+  const c1 = (team === 1 ? loadout_src : opp_agent).choose_loadout({ equipe: 1, seed: seed * 31 + 1, rng });
+  const c2 = (team === 2 ? loadout_src : opp_agent).choose_loadout({ equipe: 2, seed: seed * 31 + 2, rng });
+  const eng = new BattleEngine({ team1_choices: c1, team2_choices: c2, version: 'v2' });
+  envs[slot_idx] = { eng, opp_agent, team, seed, opponent_id };
+  return extract_entity_tokens(eng, team);
+}
+
 rl.on('line', async (line) => {
   if (!line.trim()) return;
   const req = JSON.parse(line);
-  if (req.cmd === 'reset') {
-    ep_seed = req.seed || 1;
-    ppo_team = req.team || 1;
-    opp_agent = get_opp(req.opponent || 'legacy-dificil');
-    const loadout_src = get_opp('evolved-nash');
-    const rng = mulberry32(ep_seed);
-    const c1 = (ppo_team === 1 ? loadout_src : opp_agent).choose_loadout({ equipe: 1, seed: ep_seed * 31 + 1, rng });
-    const c2 = (ppo_team === 2 ? loadout_src : opp_agent).choose_loadout({ equipe: 2, seed: ep_seed * 31 + 2, rng });
-    eng = new BattleEngine({ team1_choices: c1, team2_choices: c2, version: 'v2' });
-    process.stdout.write(`${JSON.stringify({ obs: extract_entity_tokens(eng, ppo_team), done: false })}\n`);
-  } else if (req.cmd === 'step') {
-    const opp_team = ppo_team === 1 ? 2 : 1;
-    const hp_own_before = eng.get_team_ships(ppo_team, true).reduce((s, x) => s + x.hp, 0);
-    const hp_opp_before = eng.get_team_ships(opp_team, true).reduce((s, x) => s + x.hp, 0);
+  if (req.cmd === 'init_vec') {
+    const n = req.num_envs || 8;
+    envs = new Array(n);
+    const obs_batch = [];
+    for (let i = 0; i < n; i += 1) {
+      obs_batch.push(reset_slot(i, (req.base_seed || 1) + i, req.opponent || 'legacy-facil', i % 2 === 0 ? 1 : 2));
+    }
+    process.stdout.write(`${JSON.stringify({ obs_batch })}\n`);
+  } else if (req.cmd === 'step_vec') {
+    const actions_batch = req.actions_batch;
+    const opponent_id = req.opponent || 'legacy-facil';
+    const next_seed_base = req.next_seed || 1000;
+    const obs_batch = [];
+    const rewards = [];
+    const dones = [];
+    const wins = [];
 
-    const my_moves = decode_joint_action(eng, ppo_team, req.actions);
-    const opp_moves = sanitize_moves(
-      eng,
-      opp_team,
-      await opp_agent.plan_turn(eng, opp_team, { time_budget_ms: 20, seed: ep_seed * 100 + eng.round })
-    );
+    for (let i = 0; i < envs.length; i += 1) {
+      const slot = envs[i];
+      const { eng, opp_agent, team, seed } = slot;
+      const opp_team = team === 1 ? 2 : 1;
 
-    if (ppo_team === 1) eng.resolve_turn(my_moves, opp_moves);
-    else eng.resolve_turn(opp_moves, my_moves);
+      const hp_own_before = eng.get_team_ships(team, true).reduce((s, x) => s + x.hp, 0);
+      const hp_opp_before = eng.get_team_ships(opp_team, true).reduce((s, x) => s + x.hp, 0);
 
-    const hp_own_after = eng.get_team_ships(ppo_team, true).reduce((s, x) => s + x.hp, 0);
-    const hp_opp_after = eng.get_team_ships(opp_team, true).reduce((s, x) => s + x.hp, 0);
+      const my_moves = decode_joint_action(eng, team, actions_batch[i]);
+      const opp_moves = sanitize_moves(
+        eng,
+        opp_team,
+        await opp_agent.plan_turn(eng, opp_team, { time_budget_ms: 15, seed: seed * 100 + eng.round })
+      );
 
-    // Reward shaping denso (diferença de dano) + recompensa terminal de vitória/derrota
-    const dmg_delta = ((hp_opp_before - hp_opp_after) - (hp_own_before - hp_own_after)) / 2400.0;
-    let done = Boolean(eng.outcome) || eng.round > 35;
-    let win = 0;
-    let reward = dmg_delta;
-    if (done) {
-      const won =
-        (ppo_team === 1 && (eng.outcome === 'team1' || eng.outcome === 'team1_win')) ||
-        (ppo_team === 2 && (eng.outcome === 'team2' || eng.outcome === 'team2_win'));
-      const lost =
-        (ppo_team === 1 && (eng.outcome === 'team2' || eng.outcome === 'team2_win')) ||
-        (ppo_team === 2 && (eng.outcome === 'team1' || eng.outcome === 'team1_win'));
-      if (won) { reward += 1.0; win = 1; }
-      else if (lost) { reward -= 1.0; win = -1; }
+      if (team === 1) eng.resolve_turn(my_moves, opp_moves);
+      else eng.resolve_turn(opp_moves, my_moves);
+
+      const hp_own_after = eng.get_team_ships(team, true).reduce((s, x) => s + x.hp, 0);
+      const hp_opp_after = eng.get_team_ships(opp_team, true).reduce((s, x) => s + x.hp, 0);
+
+      const dmg_delta = ((hp_opp_before - hp_opp_after) - (hp_own_before - hp_own_after)) / 2400.0;
+      const done = Boolean(eng.outcome) || eng.round > 35;
+      let win = 0;
+      let reward = dmg_delta;
+
+      if (done) {
+        const won =
+          (team === 1 && (eng.outcome === 'team1' || eng.outcome === 'team1_win')) ||
+          (team === 2 && (eng.outcome === 'team2' || eng.outcome === 'team2_win'));
+        const lost =
+          (team === 1 && (eng.outcome === 'team2' || eng.outcome === 'team2_win')) ||
+          (team === 2 && (eng.outcome === 'team1' || eng.outcome === 'team1_win'));
+        if (won) { reward += 1.0; win = 1; }
+        else if (lost) { reward -= 1.0; win = -1; }
+        obs_batch.push(reset_slot(i, next_seed_base + i, opponent_id, team === 1 ? 2 : 1));
+      } else {
+        obs_batch.push(extract_entity_tokens(eng, team));
+      }
+      rewards.push(reward);
+      dones.push(done);
+      wins.push(win);
     }
 
-    process.stdout.write(`${JSON.stringify({ obs: extract_entity_tokens(eng, ppo_team), reward, done, win })}\n`);
+    process.stdout.write(`${JSON.stringify({ obs_batch, rewards, dones, wins })}\n`);
   }
 });

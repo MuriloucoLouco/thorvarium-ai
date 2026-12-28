@@ -143,9 +143,11 @@ Construímos a camada Python + PyTorch (`.venv` CPU-only) e coletamos **23.006 d
 ### Conclusão Científica — Quando vale ir para GPU?
 - **Por que `policy-pure` (imitação pura sem busca) parou em ~650–700 Elo:** mesmo com 33 px de erro de mira, a hitbox da nave tem apenas **~26 px** e a rede decide cada nave isoladamente (sem simular colisões conjuntas nem trajetória exata de torpedos).
 - **Equilíbrio atual da liga (1.092 partidas Rapid `150 ms`):** `nnue-v2-native` (**44,2%**), `rhea-do-native` (**28,3%**) e `nnue-v3-h2` (**27,4%**, vencendo `rhea-do-native` por **71% × 29%**) dividem 99,9% do Meta-Nash.
-- **Próximo salto (fronteira de GPU / RL real — infraestrutura já pronta):**
-  - **OpenMP multi-thread no C++17:** ativamos `#pragma omp parallel for` em `runDoubleOracle` (com `threads` configurável) — atingindo **49.112 simulações/s em 8 threads** (3× mais rápido que 1 thread no mesmo turno).
-  - **PPO Entity Self-Attention (`agents/rl/ppo_selfplay.py`, 74.727 parâmetros, auto-detecta CUDA/CPU):** arquitetura *Transformer Encoder* sobre as 6 naves com ações conjuntas (32 bins polares + 3 alvos + 3 armas por nave), validada end-to-end em CPU (~30 episódios/s) e pronta para treinos longos em GPU!
+- **Próximo salto (fronteira de GPU / RL real — infraestrutura já pronta e validada):**
+  - **OpenMP multi-thread no C++17:** `#pragma omp parallel for` em `runDoubleOracle` atingiu **49.112 simulações/s em 8 threads** (3× mais rápido por turno).
+  - **NNUE v3 escalado (1.500 jogos / 34.040 posições, 80 features):** `nnue-v3-native` assumiu o **#1 absoluto (1393 Elo, 79,6% winrate, 99,8% Meta-Nash)** vencendo todos os outros 13 agentes no confronto direto (`65%` vs `rhea-do-native`, `60%` vs `nnue-v2-native`, `60%` vs `alphazero-native`).
+  - **Modo `hardcore` (JS puro legível para Northflank):** com frotas ágeis + mini-avaliação `4×2` (8 simulações/turno, `~3 ms` em 1 thread), saltou **+354 Elo (para 1247 Elo)**, fazendo **100% contra `legacy-dificil`**, **85% contra `legacy-medio`** e **80% contra `evolved-nash`**, já integrado em `thorvarium/src/bots/ai.js`.
+  - **PPO Entity Self-Attention vetorizado (`8 envs` paralelos + currículo automático):** rodou **40.960 passos em 51s** na CPU (~800 steps/s), dominou `legacy-facil` (74%) em 10s e já bateu 46,9% contra `legacy-medio` — pronto para treinos de 1M+ passos em GPU!
 
 ---
 
