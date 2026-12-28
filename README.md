@@ -12,7 +12,7 @@ Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2*
 | `rhea-do-native` | Campeão S-Tier (**~1570 Elo**) | Double Oracle RHEA-Nash em C++17 (co-evolução contínua + Equilíbrio de Nash) |
 | `nnue-v2-native` | Vice-campeão Neural (**~1540 Elo**) | Rede neural `44→64→32→1` (`models/nnue_v2.json`, 37 KB) rodando inline em C++17 `-O3` + Double Oracle |
 
-*(Abordagens que atingiram teto claro de Elo ou foram estritamente dominadas — `sm-mcts`, `neuro-es`, `nash-matrix`, `rhea`/`rhea-nash` JS e `nnue` v1 — ficam preservadas em [agents/archive/README.md](agents/archive/README.md).)*
+*(Abordagens que atingiram teto claro de Elo ou foram estritamente dominadas — `sm-mcts`, `neuro-es`, `nash-matrix`, `rhea`/`rhea-nash` JS e `nnue` v1 — ficam preservadas em [agents/archive/README.md](agents/archive/README.md). O diário completo de decisões técnicas e experimentos está em [docs/AI_DEVLOG.md](docs/AI_DEVLOG.md).)*
 
 ## Como usar
 

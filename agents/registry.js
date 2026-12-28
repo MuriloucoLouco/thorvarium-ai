@@ -4,12 +4,12 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { create_random_agent, create_legacy_agent } = require('./baselines/index.js');
 const { create_evolved_nash_agent } = require('./search/evolved_nash.js');
-const {
-  create_rhea_double_oracle_agent,
-  DEFAULT_NNUE_V2_MODEL_PATH,
-} = require('./search/rhea_double_oracle.js');
+const { create_rhea_double_oracle_agent, DEFAULT_NNUE_V2_MODEL_PATH } = require('./search/rhea_double_oracle.js');
+const { DEFAULT_NNUE_V3_MODEL_PATH } = require('./hybrid/nnue_v3_trainer.js');
 const { DEFAULT_LOADOUTS_MODEL_PATH } = require('./evolution/loadout_coevo.js');
 const { DEFAULT_WEIGHTS } = require('./search/tactical_eval.js');
+
+const HARDCORE_AI_PATH = path.join(__dirname, 'baselines', 'hardcore_ai.js');
 
 const DEFAULT_EVOLVED_MODEL_PATH = path.join(__dirname, '..', 'models', 'evolved_weights.json');
 
@@ -46,6 +46,10 @@ function create_agent(id, options = {}) {
       return create_legacy_agent('medio');
     case 'legacy-dificil':
       return create_legacy_agent('dificil');
+    case 'hardcore': {
+      const { create_hardcore_agent } = require(HARDCORE_AI_PATH);
+      return create_hardcore_agent();
+    }
     case 'evolved-nash': {
       const weights = options.weights || load_evolved_weights(options.model_path);
       const evolved_loadouts =
@@ -112,6 +116,38 @@ function create_agent(id, options = {}) {
         ...options,
       });
     }
+    case 'nnue-v3-h2': {
+      const weights = options.weights || load_evolved_weights(options.weights_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      return create_rhea_double_oracle_agent({
+        name: 'nnue-v3-h2',
+        paradigm: 'native-cpp-nnue-v3-80feat-h2',
+        horizon: 2,
+        pop_size: 22,
+        weights,
+        evolved_loadouts,
+        nnue_model_path: options.model_path || DEFAULT_NNUE_V3_MODEL_PATH,
+        nn_blend: options.nn_blend ?? 0.5,
+        ...options,
+      });
+    }
+    case 'nnue-v3-native': {
+      const weights = options.weights || load_evolved_weights(options.weights_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      return create_rhea_double_oracle_agent({
+        name: 'nnue-v3-native',
+        paradigm: 'native-cpp-nnue-v3-80feat-h1',
+        horizon: 1,
+        pop_size: 22,
+        weights,
+        evolved_loadouts,
+        nnue_model_path: options.model_path || DEFAULT_NNUE_V3_MODEL_PATH,
+        nn_blend: options.nn_blend ?? 0.4,
+        ...options,
+      });
+    }
     default:
       throw new Error(`Agente desconhecido: "${id}"`);
   }
@@ -123,15 +159,20 @@ function list_available_agents() {
     'legacy-facil',
     'legacy-medio',
     'legacy-dificil',
-    'evolved-nash',
-    'rhea-do-native',
   ];
+  if (fs.existsSync(HARDCORE_AI_PATH)) {
+    base.push('hardcore');
+  }
+  base.push('evolved-nash', 'rhea-do-native');
   if (fs.existsSync(DEFAULT_NNUE_V2_MODEL_PATH)) {
     base.push('nnue-v2-native');
   }
   base.push('rhea-do-h2');
   if (fs.existsSync(DEFAULT_NNUE_V2_MODEL_PATH)) {
     base.push('nnue-h2-native');
+  }
+  if (fs.existsSync(DEFAULT_NNUE_V3_MODEL_PATH)) {
+    base.push('nnue-v3-native', 'nnue-v3-h2');
   }
   return base;
 }

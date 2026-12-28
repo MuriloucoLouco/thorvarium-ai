@@ -683,6 +683,115 @@ void extract_features(const State& st, int team, float out[44]) {
   }
 }
 
+void extract_features_v3(const State& st, int team, float out[80]) {
+  std::memset(out, 0, sizeof(float) * 80);
+  const bool flip = (team == 2);
+  const double cx = ARENA_MIN_X + ARENA_WIDTH * 0.5;
+  const double cy = ARENA_MIN_Y + ARENA_HEIGHT * 0.5;
+  const double hw = ARENA_WIDTH * 0.5;
+  const double hh = ARENA_HEIGHT * 0.5;
+
+  const Ship* own[3]; int no = 0;
+  const Ship* opp[3]; int ne = 0;
+  for (int i = 1; i <= 6; ++i) {
+    if (st.ships[i].team == team) own[no++] = &st.ships[i];
+    else opp[ne++] = &st.ships[i];
+  }
+  auto cmp = [](const Ship* a, const Ship* b) {
+    return (a->alive ? a->hp : -1.0) > (b->alive ? b->hp : -1.0);
+  };
+  std::sort(own, own + no, cmp);
+  std::sort(opp, opp + ne, cmp);
+
+  int own_alive = 0, opp_alive = 0, low_opp = 0, own_dis = 0, opp_dis = 0;
+  double own_hp = 0.0, opp_hp = 0.0, own_spd = 0.0, opp_spd = 0.0;
+  double own_cdist = 0.0, opp_cdist = 0.0;
+  for (int i = 0; i < no; ++i) if (own[i]->alive) {
+    own_alive++; own_hp += std::max(0.0, own[i]->hp); own_spd += own[i]->speed;
+    if (own[i]->disabled) own_dis++;
+    own_cdist += std::hypot(own[i]->x - cx, own[i]->y - cy);
+  }
+  for (int i = 0; i < ne; ++i) if (opp[i]->alive) {
+    opp_alive++; opp_hp += std::max(0.0, opp[i]->hp); opp_spd += opp[i]->speed;
+    if (opp[i]->hp <= opp[i]->max_hp * 0.35) low_opp++;
+    if (opp[i]->disabled) opp_dis++;
+    opp_cdist += std::hypot(opp[i]->x - cx, opp[i]->y - cy);
+  }
+
+  out[0] = static_cast<float>(own_alive / 3.0);
+  out[1] = static_cast<float>(opp_alive / 3.0);
+  out[2] = static_cast<float>(own_hp / 3600.0);
+  out[3] = static_cast<float>(opp_hp / 3600.0);
+  out[4] = static_cast<float>((own_hp - opp_hp) / 3600.0);
+  out[5] = static_cast<float>(std::min(1.0, st.round / 30.0));
+  out[6] = (st.cenario == 1) ? 1.0f : 0.0f;
+  out[7] = (st.cenario == 2) ? 1.0f : 0.0f;
+
+  auto has_w = [](const Ship* s, int w) { return s->arma1 == w || s->arma2 == w; };
+  auto write_ship = [&](int off, const Ship* s, bool is_enemy) {
+    if (!s || !s->alive) return;
+    const double sx = (is_enemy && s->cloaked) ? s->prev_x : s->x;
+    const double sy = (is_enemy && s->cloaked) ? s->prev_y : s->y;
+    double nx = (sx - cx) / hw;
+    double ny = (sy - cy) / hh;
+    if (flip) { nx = -nx; ny = -ny; }
+    out[off] = 1.0f;
+    out[off + 1] = static_cast<float>(std::max(0.0, s->hp) / std::max(1.0, s->max_hp));
+    out[off + 2] = static_cast<float>(nx);
+    out[off + 3] = static_cast<float>(ny);
+    out[off + 4] = s->disabled ? 1.0f : 0.0f;
+    out[off + 5] = is_enemy ? (s->cloaked ? 1.0f : 0.0f) : (s->can_cloak ? 1.0f : 0.0f);
+    out[off + 6] = has_w(s, W_LASER) ? 1.0f : 0.0f;
+    out[off + 7] = (has_w(s, W_TORPEDO) || has_w(s, W_TRIPLE_TORPEDO)) ? 1.0f : 0.0f;
+    out[off + 8] = has_w(s, W_GRENADE) ? 1.0f : 0.0f;
+    out[off + 9] = (has_w(s, W_EMP) || has_w(s, W_SHIELD)) ? 1.0f : 0.0f;
+  };
+  for (int i = 0; i < 3; ++i) {
+    write_ship(8 + i * 10, i < no ? own[i] : nullptr, false);
+    write_ship(38 + i * 10, i < ne ? opp[i] : nullptr, true);
+  }
+
+  double min_d = 900.0, sum_d = 0.0;
+  int pair_cnt = 0, emp_in_range = 0;
+  for (int i = 0; i < no; ++i) {
+    if (!own[i]->alive) continue;
+    for (int j = 0; j < ne; ++j) {
+      if (!opp[j]->alive) continue;
+      const double bx = opp[j]->cloaked ? opp[j]->prev_x : opp[j]->x;
+      const double by = opp[j]->cloaked ? opp[j]->prev_y : opp[j]->y;
+      const double d = std::hypot(bx - own[i]->x, by - own[i]->y);
+      if (d < min_d) min_d = d;
+      sum_d += d;
+      pair_cnt++;
+      if (has_w(own[i], W_EMP) && d <= own[i]->speed + 55.0) emp_in_range++;
+    }
+  }
+
+  double own_spread = 0.0, opp_spread = 0.0;
+  int own_p = 0, opp_p = 0;
+  for (int i = 0; i < no; ++i) if (own[i]->alive)
+    for (int j = i + 1; j < no; ++j) if (own[j]->alive) {
+      own_spread += std::hypot(own[i]->x - own[j]->x, own[i]->y - own[j]->y); own_p++;
+    }
+  for (int i = 0; i < ne; ++i) if (opp[i]->alive)
+    for (int j = i + 1; j < ne; ++j) if (opp[j]->alive) {
+      opp_spread += std::hypot(opp[i]->x - opp[j]->x, opp[i]->y - opp[j]->y); opp_p++;
+    }
+
+  out[68] = static_cast<float>(std::min(1.0, min_d / 750.0));
+  out[69] = pair_cnt > 0 ? static_cast<float>(std::min(1.0, sum_d / pair_cnt / 750.0)) : 1.0f;
+  out[70] = own_p > 0 ? static_cast<float>(std::min(1.0, own_spread / own_p / 500.0)) : 0.0f;
+  out[71] = opp_p > 0 ? static_cast<float>(std::min(1.0, opp_spread / opp_p / 500.0)) : 0.0f;
+  out[72] = static_cast<float>(low_opp / 3.0);
+  out[73] = static_cast<float>(std::min(1.0, emp_in_range / 3.0));
+  out[74] = static_cast<float>((own_spd - opp_spd) / 1080.0);
+  out[75] = 0.0f;
+  out[76] = static_cast<float>(own_dis / 3.0);
+  out[77] = static_cast<float>(opp_dis / 3.0);
+  out[78] = own_alive > 0 ? static_cast<float>(own_cdist / own_alive / 400.0) : 0.0f;
+  out[79] = opp_alive > 0 ? static_cast<float>(opp_cdist / opp_alive / 400.0) : 0.0f;
+}
+
 double evaluate_state_cpp(const State& st, int team, const EvalWeights& w, const NnueNet& nn) {
   if (st.outcome == 1) return (team == 1) ? 10000.0 : -10000.0;
   if (st.outcome == 2) return (team == 2) ? 10000.0 : -10000.0;
@@ -732,9 +841,16 @@ double evaluate_state_cpp(const State& st, int team, const EvalWeights& w, const
   }
 
   if (nn.enabled && nn.blend > 0.0) {
-    float feat[44];
-    extract_features(st, team, feat);
-    const double nn_val = nn.forward(feat) * 1600.0;
+    double nn_val = 0.0;
+    if (nn.sizes[0] == 80) {
+      float feat80[80];
+      extract_features_v3(st, team, feat80);
+      nn_val = nn.forward(feat80) * 1600.0;
+    } else {
+      float feat[44];
+      extract_features(st, team, feat);
+      nn_val = nn.forward(feat) * 1600.0;
+    }
     return (1.0 - nn.blend) * score + nn.blend * nn_val;
   }
   return score;

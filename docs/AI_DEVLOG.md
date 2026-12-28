@@ -1,0 +1,146 @@
+# Diário de Engenharia & Decisões — Laboratório `thorvarium-ai`
+
+> Registro cronológico das decisões arquiteturais, experimentos, surpresas empíricas e trade-offs de hardware na criação das IAs de **Thorvarium 2** (do zero, sem dataset humano prévio). Estruturado também como base narrativa para documentação pública e vídeo técnico.
+
+---
+
+## Visão Geral da Evolução
+
+```mermaid
+flowchart LR
+    A["Ato 1: Fundação<br/>Arena 16T + Elo/Nash<br/>(Baselines ~1000 Elo)"] --> B["Ato 2: Busca & Evolução JS<br/>RHEA + ES + Loadout Coevo<br/>(~1350 Elo)"]
+    B --> C["Ato 3: Motor C++17 (N-API)<br/>Double Oracle + NNUE v2<br/>(1532 Elo / +14x speed)"]
+    C --> D["Ato 4: Poda Científica<br/>Arquivamento de tetos<br/>(evolved-nash 5ms ref)"]
+    D --> E["Ato 5: Teste vs Humano<br/>Batalha de 26 turnos<br/>(3 pontos cegos reais)"]
+    E --> F["Ato 6: Duas Trilhas<br/>Hardcore JS (<1ms) +<br/>NNUE v3 80-feat (CPU)"]
+    F --> G["Próximo: Policy Network<br/>PyTorch + Busca C++<br/>(Estilo AlphaZero)"]
+```
+
+---
+
+## Ato 1 — O Problema: Por que Thorvarium ≠ Xadrez?
+
+Antes de escrever qualquer bot, mapeamos a estrutura matemática do motor de batalha (`BattleEngine` v2):
+
+1. **Movimentos simultâneos (*we-go*):** diferente do xadrez (turnos alternados), os dois jogadores decidem ao mesmo tempo. Qualquer estratégia pura determinística é explorável — o conceito central aqui é **estratégia mista / Equilíbrio de Nash** (via *Regret Matching*).
+2. **Espaço de ações híbrido (contínuo + discreto):** a cada turno, até 3 naves decidem destino contínuo `(x, y)`, ponto de mira `(tx, ty)` e arma `{0..8}`.
+3. **Física determinística e horizonte curto:** 49 frames de movimento + 30 ticks pós-turno, com colisões AABB em *twips* (1/20 px) fiéis ao SWF original. Partidas duram ~6 a 11 turnos.
+4. **Zero dataset humano (*tabula rasa*):** não havia histórico de partidas humanas para aprendizado supervisionado — toda inteligência precisou emergir de **busca sobre o simulador, evolução ou self-play**.
+5. **Restrição dupla de hardware:**
+   - **Estação de treino local:** CPU multi-core (8 cores / 16 threads, 31 GB RAM, sem GPU dedicada).
+   - **Servidor de produção limitado:** container gratuito com `0.1 vCPU / 256 MB RAM` compartilhado com o servidor do jogo e o site.
+
+### Decisão Arquitetural #1 — Arena Científica & Protocolo Poliglota (`TPI`)
+- **Partidas espelhadas (*Paired / Mirrored Seeds*):** todo confronto joga pares trocando `equipe 1 ↔ equipe 2` com o mesmo cenário/seed, eliminando sorte de lado ou obstáculos.
+- **Métricas complementares:** **Elo** (ancorado em `legacy-dificil = 1000`), **Glicko-2 (±2RD)** para intervalo de confiança, **Matriz de Winrate `N × N`** e **Meta-Nash (PSRO)** para detectar ciclos pedra-papel-tesoura.
+- **Protocolo TPI (`stdin`/`stdout` JSON-Lines):** análogo ao UCI do xadrez, permite plugar agentes em JS, Python, Rust ou C++ na mesma Arena e conectá-los ao servidor real via ponte FFDK.
+
+---
+
+## Ato 2 — Primeiros Torneios e o Primeiro *Plot Twist*
+
+Implementamos os 4 baselines originais (`random`, `legacy-facil`, `legacy-medio`, `legacy-dificil`) e os 3 motores de busca em JS puro (`nash-matrix`, `sm-mcts` com DUCT e `rhea` contínuo), além do primeiro otimizador evolutivo de pesos (`evolved-nash`).
+
+### Descoberta Inesperada #1: O bot "Médio" vencia o "Difícil" (67%–75%)!
+Ao rodar torneios reais na Arena, surgiu um bug clássico de design heurístico manual: **`legacy-medio` consistentemente derrotava `legacy-dificil`**. O diagnóstico no código revelou 3 causas:
+1. O `medio` tinha composições ágeis com alto DPS de **Torpedo (300 dano)** e **Granada (200 AoE)**, enquanto o `dificil` usava naves lentas (`Model 5`, velocidade 120) que viravam alvo fácil;
+2. O `dificil` aplicava uma mira adiantada agressiva demais (`lead = 25%–65%`), errando alvos que mudavam de direção a cada turno;
+3. O `dificil` avançava demais e desperdiçava turnos ofensivos em `SHIELD` / `AUTODESTRUCT`.
+
+*(Mais tarde, reescrevemos e calibramos os 3 níveis no código-fonte para garantir uma escada estritamente monotônica: `random 620 < facil 717 < medio 859 < dificil 1000`.)*
+
+### Descoberta Empírica #2: Otimização contínua vence busca discreta
+No primeiro torneio de 336 partidas em JS:
+- **`rhea` (busca evolutiva contínua no turno):** **1411 Elo (91,1% winrate)** — dominou sem nenhum treino prévio porque otimizar `(x, y, tx, ty)` diretamente na física exata encontra ângulos que candidatos discretos (`nash-matrix`, `sm-mcts`) não enxergam.
+- **`evolved-nash` (`(μ, λ)-ES` em 16 pesos):** ganhou **+105 a +216 Elo** sobre o `nash-matrix` padrão em ~100s de treino, exportando um arquivo JSON de apenas **739 bytes**.
+
+---
+
+## Ato 3 — Evolução de Meta, Neuroevolução e o Primeiro NNUE
+
+Expandimos o laboratório com 4 novas peças:
+1. **`rhea-nash`:** combinou otimização contínua (`rhea`) + Equilíbrio de Nash nos top-K planos.
+2. **`loadout-coevo`:** algoritmo genético que co-evolui as frotas (3 modelos + 6 armas + cenário) e resolve o Equilíbrio de Nash entre os melhores loadouts.
+3. **`neuro-es` (OpenAI-ES antitético):** rede neural compacta (`44→32→16→1`, 1.985 parâmetros, 15 KB) treinada do zero **sem backpropagation**. Em 63s saiu de 0% para empatar 50% com o `legacy-dificil` — validou o conceito, mas mostrou alta variância amostral.
+4. **`nnue-search` (inspirado no Stockfish NNUE):** rede de avaliação (`44→48→24→1`, 25 KB) treinada via Adam sobre 3.386 posições de self-play com alvo híbrido (70% resultado final descontado + 30% avaliação tática).
+
+**Resultado (440 partidas):** `rhea-nash` (1355 Elo, 54,9% Meta-Nash) e `nnue-search` (1311 Elo, 45,0% Meta-Nash) tomaram **99,9% do equilíbrio da liga**, derrotando o antigo `rhea` por **75% × 25%**.
+
+---
+
+## Ato 4 — A Quebra de Barreira: Motor Nativo C++17 & Poda Científica
+
+### Decisão Arquitetural #2 — Portar a Física v2 para C++17 (N-API)
+Em JS puro, a engine rodava a ~460 batalhas/s em 1 thread (~100–200 simulações por turno de 50ms). Em jogos de busca, velocidade de simulação se converte diretamente em Elo.
+- Portamos toda a física v2 + avaliador + inferência neural NNUE inline para `engine/native/thorvarium_native.cpp` (binário de **90 KB** compilado com `g++ -O3 -march=native`).
+- **Teste diferencial bit-a-bit:** **150/150 turnos aleatórios (todas as 8 armas + asteroides + buraco negro) com `0` divergências** entre C++ e JS, com **14,4× de aceleração por chamada** (e ~25×–30× dentro da busca sem atravessar fronteira JS/C++).
+- Implementamos **Double Oracle Online em C++ (`rhea-do-native` e `nnue-v2-native`)**: durante o próprio turno, o bot co-evolui seus planos contínuos **e** as melhores contra-respostas contínuas do oponente antes de resolver o Nash.
+
+**Salto imediato (624 partidas, 13 agentes):**
+- **`rhea-do-native`:** **1532 Elo** (93,2% winrate, 87-5-4, **99,7% Meta-Nash**, média de apenas 6,13 rounds por vitória).
+- **`nnue-v2-native`:** **1508 Elo** (91,1% winrate, 86-3-7, modelo de 37 KB).
+- Ambos fizeram **100%** contra os antigos campeões em JS!
+
+### Decisão Arquitetural #3 — Poda Científica (`agents/archive/`)
+Testamos se as abordagens antigas conseguiriam acompanhar os campeões recebendo o mesmo motor C++17:
+- **`evolved-nash` (C++ `evalMatrix` `12×10`):** saltou de 1204 para **1403 Elo em apenas 5,2 ms/turno** → **Mantido** como referência ultrarrápida.
+- **`sm-mcts` (C++ até 3.000 simulações/turno):** subiu para 1368 Elo, mas gastou **41,5 ms/turno** (mais lento e mais fraco que `evolved-nash` e -206 Elo abaixo de `rhea-do-native`) → **Bateu no teto (Arquivado)**.
+- **`neuro-es` (OpenAI-ES puro):** estagnou em ~1084 Elo → **Bateu no teto (Arquivado)**.
+- Todos os códigos antigos foram preservados em `agents/archive/` para histórico e reprodutibilidade.
+
+---
+
+## Ato 5 — O Teste de Fogo: Humano vs IA Ao Vivo
+
+Conectamos os dois campeões C++ (`rhea-do-native` e `nnue-v2-native`) ao servidor remoto **via proxy WebSocket (`/ws`)**, rodando 100% na CPU local sem alterar uma linha do servidor nem consumir recursos do container de produção.
+
+### O que uma única batalha humana de 26 turnos (9 min 17s) revelou
+O bot `[AI]NNUEv2` começou forte: executou foco coordenado perfeito (abateu o tanque inimigo em 4 turnos), cravou um Escudo no turno exato de um disparo de Laser e abriu vantagem de **2 naves contra 1**. Mesmo assim, o jogador humano virou o jogo no 1v2 e venceu no turno 26 (dano total quase empatado: 2.450 × 2.400).
+
+A análise turno a turno do replay expôs **3 pontos cegos que milhares de partidas bot-vs-bot não haviam revelado**:
+1. **Miopia de 1 turno (`0` usos de EMP em 26 turnos):** a nave rápida do bot era mais veloz que a última nave humana, mas como a busca olhava apenas 1 turno à frente, nunca enxergou *"aproximar no turno $t$ para travar com EMP no turno $t+1$"*.
+2. **Viés de loadout contra humanos com Laser:** a frota evoluída do bot tinha só 2.000 HP (com `Model 1` de 400 HP) porque bots raramente usavam Laser; contra uma frota humana de 2.800 HP com 3× Laser, a nave frágil derreteu.
+3. **Modelo de oponente viciado em bots:** o bot acertou apenas **14,6% dos torpedos (6/41)** contra o *kiting* imprevisível de um humano, enquanto o humano acertou **40,0% (6/15)**.
+
+### Descoberta Extra — O Vazamento de Aleatoriedade do Buraco Negro
+Ao re-evoluir os loadouts contra frotas pesadas de Laser, notamos que **53% dos loadouts evoluídos escolheram `cenario: 2` (Buraco Negro)** — cujo teleporte aleatório adicionava ruído, prejudicava busca de 2 turnos (`H=2`) e permitia que bots fracos roubassem vitórias na sorte. Restringir a co-evolução a cenários determinísticos (`0` e `1`) corrigiu imediatamente a estabilidade dos torneios.
+
+---
+
+## Ato 6 — Separação em Duas Trilhas de Hardware
+
+Definimos uma divisão estratégica clara para o restante do projeto:
+
+### Trilha A — Produção Leve (`0.1 vCPU / 256 MB`): Modo `hardcore` em JS Puro e Legível
+- **Princípio:** no servidor de produção, a IA deve ser **100% código JS legível, auditável e ultraleve** (`< 1 ms/turno`, `< 2 MB RAM`), sem runtimes pesados.
+- **Método (Destilação Simbólica de Política):** observamos decisões do campeão C++ (`distill_hardcore.js`) e refinamos os 9 parâmetros simbólicos legíveis via evolução (`tune_hardcore.js`), gerando `agents/baselines/hardcore_ai.js`.
+- **Resultado inicial (`0,62 ms/turno`):** já derrotou todos os bots legacy no confronto direto (`54%` vs novo `legacy-dificil`, `58%` vs `legacy-medio`, `92%` vs `legacy-facil`).
+
+### Trilha B — Estação CPU Local (16 threads, 31 GB RAM): Máximo Elo Antes de GPU
+- **NNUE v3 (80 features geométricas/táticas → `96 → 48 → 1`, 90 KB):** expandimos de 44 para 80 features (armas equipadas, distâncias par-a-par, espalhamento anti-AoE, alcance de EMP, vantagem de velocidade) e treinamos em **1.200 jogos / 28.248 posições**. A acurácia de sinal em validação saltou de `73,7%` para **`81,3%`** (`val_mse = 0.1729`).
+- **Comparação `H=1` vs `H=2` (792 partidas Rapid `150 ms`):**
+  - `nnue-v2-native` (`H=1` + NNUE inline C++): **99,7% do Meta-Nash** (63% vs `rhea-do-native`, 96% vs novo `legacy-dificil`).
+  - `nnue-v3-native` (`H=1` + 80 features) bateu `nnue-v3-h2` (`H=2`) por **71% × 29%** — mostrando que gastar metade do orçamento numa continuação heurística fixa no turno 2 rende menos do que otimizar mais gerações com boa avaliação neural no turno 1.
+
+---
+
+## Ato 7 — O Teto Atual e o Próximo Capítulo
+
+Hoje, todos os motores C++ de topo convergem para a mesma faixa (**~1350–1400 Elo** na régua do novo `legacy-dificil`) por um motivo estrutural claro: **todos ainda iniciam a busca a partir das mesmas 6 sementes heurísticas escritas à mão**.
+
+### Próximo Salto Planejado (CPU → depois GPU)
+1. **Policy Network em PyTorch (`.venv` local):** treinar uma rede neural que gera jogadas contínuas diretamente (via *Behavior Cloning* dos campeões C++ + refinamento por **PPO Self-Play**), substituindo o gerador heurístico de sementes (arquitetura estilo **AlphaZero**: *Policy Prior* + *Value NNUE* + Busca C++).
+2. **Escala para GPU (quando CPU bater no teto):** redes *Entity Self-Attention* maiores, sweeps longos de PPO/PSRO e geração de centenas de milhares de posições de self-play.
+
+---
+
+## Roteiro Sugerido para o Vídeo no YouTube
+
+| Bloco do Vídeo | Gancho / Narrativa | Visual / Prova Real |
+| :--- | :--- | :--- |
+| **1. Intro (0:00–1:30)** | *"Tentei criar o Stockfish de um jogo Flash de 2005 — mas ele NÃO é por turnos alternados!"* | Explicação visual de jogadas simultâneas + espaço contínuo |
+| **2. A Arena & o Plot Twist (1:30–3:30)** | *"Montei uma Arena científica e descobri que o bot Médio batia no Difícil!"* | Placar do 1º torneio + gráfico de dano Torpedo vs Laser |
+| **3. Batalha de Paradigmas (3:30–6:00)** | *"Testei MCTS, Nash, Evolução, Neuroevolução e NNUE — e quase metade bateu no teto"* | Tabela comparativa + explicação simples do porquê RHEA + Nash venceu |
+| **4. O Salto do C++17 (6:00–8:00)** | *"Reescrevi a física em C++17: 0 erros em 150 turnos e +220 Elo de graça"* | Gráfico de throughput (JS vs C++) + curva de Elo rompendo 1500+ |
+| **5. Humano vs IA Ao Vivo (8:00–11:00)** | *"Coloquei a IA online sem mexer no servidor... e ganhei dela de primeira!"* | Replay comentado da virada de 26 turnos + os 3 pontos cegos descobertos |
+| **6. Duas Trilhas & Futuro (11:00–13:00)** | *"Destilando um bot legível de <1ms pro servidor + o próximo passo estilo AlphaZero"* | Comparação `hardcore` (0,6ms) vs `nnue-native` (115ms) + teaser da Policy Network |

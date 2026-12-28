@@ -12,6 +12,8 @@
     "train:es": "node agents/evolution/es_tuner.js",
     "train:loadouts": "node agents/evolution/loadout_coevo.js",
     "train:nnue:v2": "node agents/hybrid/nnue_v2_trainer.js",
+    "train:nnue:v3": "node agents/hybrid/nnue_v3_trainer.js",
+    "distill:hardcore": "node agents/distill/distill_hardcore.js",
     "bridge": "node protocol/ffdk_bridge.js"
   },
   "dependencies": {
