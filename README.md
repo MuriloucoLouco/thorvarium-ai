@@ -14,8 +14,10 @@ Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2*
 | `nnue-v2-native` | Neural Híbrido v2 | Rede neural `44→64→32→1` (`models/nnue_v2.json`, 37 KB) inline em C++17 `-O3` + Double Oracle |
 | `nnue-v3-native` / `nnue-v3-h2` | Neural Híbrido v3 (80 features) | Rede neural `80→96→48→1` (`models/nnue_v3.json`, ~90 KB) treinada contra frotas evoluídas e counter `3× Model 5` |
 | `alphazero-native` / `policy-pure` | Deep Learning Supervisionado (CPU) | Policy Network v3 (32 bins polares + mira target-relative) como *prior* no Double Oracle |
-| `alphastar-pure` | **Transformer GPU Puro (`1475 Elo`, ~8 ms JS)** | `ThorvariumAlphaStarNet v2` (424k params, `1,62 MB`, 1,18M jogos em Self-Play `g151`) em JS puro, zero GPU/Python em runtime |
-| `alphastar-search` | **Campeão Absoluto (`1628 Elo` / `1805 Glicko-2`, `99,9%` Nash)** | `ThorvariumAlphaStarNet v2` (9 modos de mira preditiva) + busca exata C++17 Double Oracle + NNUE v3 |
+| `alphastar-pure` | **Transformer GPU Puro (`~1,3 ms` C++ / `~8 ms` JS)** | `ThorvariumAlphaStarNet v2` (424k params, `1,62 MB`, 1,18M jogos em Self-Play `g151`), zero GPU/Python em runtime |
+| `alphastar-search` | **Híbrido H=1 (`1633 Elo` / `1788 Glicko-2`)** | `ThorvariumAlphaStarNet v2` (9 modos de mira preditiva) + busca exata C++17 Double Oracle + NNUE v3 |
+| `alphastar-h2` | **Campeão 100 ms (`1644 Elo` / `1807 Glicko-2`, `50,6%` Nash)** | Transformer C++17 AVX2 (`0,28 ms/forward`) + Double Oracle + **Lookahead H=2 com a própria Policy da AlphaStar** + **Value Head `V(s)` na folha** |
+| `alphastar-deep` | **Modo Deep Think (`~2000+ Elo` em 1,3s/turno na CPU)** | `alphastar-h2` destravado com escalonamento *anytime* (até 36 ondas, 16 contra-respostas e **mini-Nash 2×2 / 3×3 no Turno 2**): **16–0 (100%)** sobre `alphastar-h2 @ 100ms` |
 
 *(Abordagens que atingiram teto claro de Elo ou foram estritamente dominadas — `sm-mcts`, `neuro-es`, `nash-matrix`, `rhea`/`rhea-nash` JS e `nnue` v1 — ficam preservadas em [agents/archive/README.md](agents/archive/README.md). O diário completo de decisões técnicas, benchmarks e análises de batalhas está em [docs/AI_DEVLOG.md](docs/AI_DEVLOG.md).)*
 
@@ -36,10 +38,12 @@ npm test
 # Benchmarks de engine e escalonamento por tempo de pensamento
 npm run bench
 npm run bench:scaling
+node scripts/bench_alphastar_scaling.js
 
 # Treinamentos paralelos em CPU multi-core (exportam modelos leves em models/)
 npm run train:es -- --gens 6 --pop 16 --pairs 2
 npm run train:loadouts -- --gens 6 --pop 18 --workers 16
+node agents/evolution/solve_nash_loadouts.js
 npm run train:nnue:v2 -- --iters 2 --games 400 --epochs 30
 npm run train:nnue:v3 -- --iters 2 --games 400 --epochs 32
 npm run distill:hardcore

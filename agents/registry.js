@@ -7,7 +7,11 @@ const { create_evolved_nash_agent } = require('./search/evolved_nash.js');
 const { create_rhea_double_oracle_agent, DEFAULT_NNUE_V2_MODEL_PATH } = require('./search/rhea_double_oracle.js');
 const { DEFAULT_NNUE_V3_MODEL_PATH } = require('./hybrid/nnue_v3_trainer.js');
 const { create_policy_pure_agent, DEFAULT_POLICY_MODEL_PATH } = require('./rl/policy_agent.js');
-const { create_alphastar_pure_agent, create_alphastar_search_agent } = require('./rl/alphastar_agent.js');
+const {
+  create_alphastar_pure_agent,
+  create_alphastar_search_agent,
+  create_alphastar_h2_agent,
+} = require('./rl/alphastar_agent.js');
 const { DEFAULT_ALPHASTAR_JSON_PATH } = require('./rl/alphastar_net.js');
 const { DEFAULT_LOADOUTS_MODEL_PATH } = require('./evolution/loadout_coevo.js');
 const { DEFAULT_WEIGHTS } = require('./search/tactical_eval.js');
@@ -202,6 +206,45 @@ function create_agent(id, options = {}) {
         ...options,
       });
     }
+    case 'alphastar-h2': {
+      const weights = options.weights || load_evolved_weights(options.weights_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      return create_alphastar_h2_agent({
+        name: 'alphastar-h2',
+        model_path: options.model_path || DEFAULT_ALPHASTAR_JSON_PATH,
+        nnue_model_path: options.nnue_model_path || DEFAULT_NNUE_V3_MODEL_PATH,
+        nn_blend: options.nn_blend ?? 0.45,
+        as_value_blend: options.as_value_blend ?? 0.35,
+        h2_weight: options.h2_weight ?? 0.32,
+        pop_size: options.pop_size ?? 28,
+        top_k: options.top_k ?? 8,
+        weights,
+        evolved_loadouts,
+        ...options,
+      });
+    }
+    case 'alphastar-deep': {
+      const weights = options.weights || load_evolved_weights(options.weights_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      return create_alphastar_h2_agent({
+        name: 'alphastar-deep',
+        model_path: options.model_path || DEFAULT_ALPHASTAR_JSON_PATH,
+        nnue_model_path: options.nnue_model_path || DEFAULT_NNUE_V3_MODEL_PATH,
+        nn_blend: options.nn_blend ?? 0.45,
+        as_value_blend: options.as_value_blend ?? 0.35,
+        h2_weight: options.h2_weight ?? 0.35,
+        pop_size: options.pop_size ?? 64,
+        top_k: options.top_k ?? 14,
+        my_neural_seeds: options.my_neural_seeds ?? 14,
+        opp_neural_seeds: options.opp_neural_seeds ?? 8,
+        threads: options.threads ?? 4,
+        weights,
+        evolved_loadouts,
+        ...options,
+      });
+    }
     default:
       throw new Error(`Agente desconhecido: "${id}"`);
   }
@@ -232,7 +275,7 @@ function list_available_agents() {
     base.push('policy-pure', 'alphazero-native');
   }
   if (fs.existsSync(DEFAULT_ALPHASTAR_JSON_PATH)) {
-    base.push('alphastar-pure', 'alphastar-search');
+    base.push('alphastar-pure', 'alphastar-search', 'alphastar-h2', 'alphastar-deep');
   }
   return base;
 }

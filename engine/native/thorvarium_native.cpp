@@ -1064,6 +1064,8 @@ inline void combine_moves(const TeamPlan& t1, const TeamPlan& t2, Move out[7]) {
 
 } // namespace thor
 
+#include "alphastar_cpp.hpp"
+
 // ---------------- N-API Bindings ----------------
 
 static bool get_f64_ptr(napi_env env, napi_value val, double** ptr, size_t* len) {
@@ -1836,11 +1838,415 @@ static napi_value napi_run_double_oracle_h2(napi_env env, napi_callback_info inf
   return out_obj;
 }
 
+// alphastarForward(stateF64, asWeightsF32, team) -> { move_logits, tgt_logits, wep_logits, aim_logits, value }
+static napi_value napi_alphastar_forward(napi_env env, napi_callback_info info) {
+  size_t argc = 3;
+  napi_value args[3];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  double* st_ptr = nullptr; size_t st_len = 0;
+  float* as_ptr = nullptr; size_t as_len = 0;
+  int32_t team = 1;
+  if (argc < 3 || !get_f64_ptr(env, args[0], &st_ptr, &st_len) ||
+      !get_f32_ptr(env, args[1], &as_ptr, &as_len) ||
+      st_len < thor::STATE_DOUBLES || as_len < thor::AlphaStarNetCPP::EXPECTED_LEN) {
+    napi_throw_type_error(env, nullptr, "Invalid arguments to alphastarForward");
+    return nullptr;
+  }
+  napi_get_value_int32(env, args[2], &team);
+
+  const thor::State st = thor::unpack_state(st_ptr);
+  thor::AlphaStarNetCPP as_net{as_ptr, true};
+  thor::AlphaStarNetCPP::Output out{};
+  as_net.forward_state(st, team, out, true);
+
+  auto make_f32 = [&](const float* src, size_t n) {
+    napi_value ab, ta;
+    void* data = nullptr;
+    napi_create_arraybuffer(env, n * sizeof(float), &data, &ab);
+    std::memcpy(data, src, n * sizeof(float));
+    napi_create_typedarray(env, napi_float32_array, n, ab, 0, &ta);
+    return ta;
+  };
+
+  napi_value obj, v_val;
+  napi_create_object(env, &obj);
+  napi_create_double(env, static_cast<double>(out.value), &v_val);
+  napi_set_named_property(env, obj, "move_logits", make_f32(out.move_logits, 96));
+  napi_set_named_property(env, obj, "tgt_logits", make_f32(out.tgt_logits, 9));
+  napi_set_named_property(env, obj, "wep_logits", make_f32(out.wep_logits, 6));
+  napi_set_named_property(env, obj, "aim_logits", make_f32(out.aim_logits, 27));
+  napi_set_named_property(env, obj, "value", v_val);
+  return obj;
+}
+
+// runDoubleOracleAlphaStar(stateF64, seedsMyF64, seedsOppF64, weightsF64, nnSizesI32, nnParamsF32, nnBlend,
+//                          asWeightsF32, asValueBlend, h2Weight, team, budgetMs, seed, popSize, topK, threads)
+static napi_value napi_run_double_oracle_alphastar(napi_env env, napi_callback_info info) {
+  size_t argc = 16;
+  napi_value args[16];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  double *st_ptr, *my_ptr, *opp_ptr, *w_ptr;
+  size_t st_len, my_len, opp_len, w_len;
+  int32_t* nn_sizes_ptr = nullptr; size_t nn_sizes_len = 0;
+  float* nn_params_ptr = nullptr; size_t nn_params_len = 0;
+  float* as_ptr = nullptr; size_t as_len = 0;
+
+  if (argc < 16 || !get_f64_ptr(env, args[0], &st_ptr, &st_len) ||
+      !get_f64_ptr(env, args[1], &my_ptr, &my_len) ||
+      !get_f64_ptr(env, args[2], &opp_ptr, &opp_len) ||
+      !get_f64_ptr(env, args[3], &w_ptr, &w_len) ||
+      !get_f32_ptr(env, args[7], &as_ptr, &as_len) ||
+      as_len < thor::AlphaStarNetCPP::EXPECTED_LEN) {
+    napi_throw_type_error(env, nullptr, "Invalid buffers in runDoubleOracleAlphaStar");
+    return nullptr;
+  }
+
+  thor::NnueNet nn{};
+  double nn_blend = 0.0, as_value_blend = 0.65, h2_weight = 0.45, budget_ms = 80.0;
+  int32_t team = 1, seed = 1, pop_size = 20, top_k = 6, threads = 1;
+  napi_get_value_double(env, args[6], &nn_blend);
+  if (nn_blend > 0.0 && get_i32_ptr(env, args[4], &nn_sizes_ptr, &nn_sizes_len) &&
+      get_f32_ptr(env, args[5], &nn_params_ptr, &nn_params_len) && nn_sizes_len >= 2) {
+    nn.enabled = true;
+    nn.n_layers = static_cast<int>(nn_sizes_len) - 1;
+    for (size_t i = 0; i < nn_sizes_len && i < 5; ++i) nn.sizes[i] = nn_sizes_ptr[i];
+    nn.params = nn_params_ptr;
+    nn.total_params = static_cast<int>(nn_params_len);
+    nn.blend = nn_blend;
+  }
+
+  napi_get_value_double(env, args[8], &as_value_blend);
+  napi_get_value_double(env, args[9], &h2_weight);
+  napi_get_value_int32(env, args[10], &team);
+  napi_get_value_double(env, args[11], &budget_ms);
+  napi_get_value_int32(env, args[12], &seed);
+  napi_get_value_int32(env, args[13], &pop_size);
+  napi_get_value_int32(env, args[14], &top_k);
+  napi_get_value_int32(env, args[15], &threads);
+  threads = std::max(1, std::min(16, threads));
+
+  const thor::AlphaStarNetCPP as_net{as_ptr, true};
+  const int enemy_team = (team == 1) ? 2 : 1;
+  const thor::State base_st = thor::unpack_state(st_ptr);
+  const thor::EvalWeights w = {
+    w_ptr[0], w_ptr[1], w_ptr[2], w_ptr[3], w_ptr[4],
+    w_ptr[5], w_ptr[6], w_ptr[7], w_ptr[8], w_ptr[9]
+  };
+
+  const int n_my_seeds = static_cast<int>(my_len / 21);
+  const int n_opp_seeds = static_cast<int>(opp_len / 21);
+
+  std::vector<thor::TeamPlan> my_seeds, opp_pool;
+  for (int i = 0; i < n_my_seeds; ++i) {
+    auto p = thor::unpack_team_plan(my_ptr + i * 21, team);
+    thor::sanitize_team_plan(base_st, team, p);
+    my_seeds.push_back(p);
+  }
+  for (int i = 0; i < n_opp_seeds; ++i) {
+    auto p = thor::unpack_team_plan(opp_ptr + i * 21, enemy_team);
+    thor::sanitize_team_plan(base_st, enemy_team, p);
+    opp_pool.push_back(p);
+  }
+
+  thor::Rng rng(static_cast<uint32_t>(seed));
+  const auto t0 = std::chrono::steady_clock::now();
+
+  // Anytime budget scaling: unlock deeper Double Oracle waves, larger opponent pool, and 2x2 / 3x3 Turn-2 mini-Nash!
+  const int t2_samples = (h2_weight > 0.0)
+    ? ((budget_ms >= 1100.0) ? 3 : ((budget_ms >= 350.0) ? 2 : 1))
+    : 0;
+  const int max_waves = (budget_ms >= 1100.0) ? 36 : ((budget_ms >= 350.0) ? 18 : 8);
+  const int max_opp_pool = (budget_ms >= 1100.0) ? 16 : ((budget_ms >= 350.0) ? 12 : 9);
+  const int max_counter_waves = (budget_ms >= 1100.0) ? 10 : ((budget_ms >= 350.0) ? 6 : 4);
+
+  // Estimate Stage 2 time dynamically so Stage 1 uses the remaining budget fully!
+  const double fwd_per_cell = (t2_samples > 0) ? (2.0 + 2.0 * t2_samples * t2_samples) : 2.0;
+  const double est_cell_ms = (fwd_per_cell * 0.30) / threads;
+  const double est_stage2_ms = std::min(budget_ms * 0.52, top_k * max_opp_pool * est_cell_ms);
+  const double stage1_deadline = std::max(10.0, budget_ms * 0.88 - est_stage2_ms);
+  auto elapsed_ms = [&]() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  };
+
+  int evals = 0;
+  auto sim_score_fast = [&](const thor::TeamPlan& my_p, const thor::TeamPlan& opp_p) {
+    thor::State sim = base_st;
+    thor::Move combined[7];
+    if (team == 1) thor::combine_moves(my_p, opp_p, combined);
+    else thor::combine_moves(opp_p, my_p, combined);
+    thor::resolve_turn(sim, combined);
+    return thor::evaluate_state_cpp(sim, team, w, nn);
+  };
+
+  struct ScoredPlan {
+    thor::TeamPlan plan;
+    double fitness;
+  };
+
+  auto eval_my_fast = [&](const thor::TeamPlan& p) {
+    double mn = 1e18, sm = 0.0;
+    for (const auto& op : opp_pool) {
+      const double v = sim_score_fast(p, op);
+      if (v < mn) mn = v;
+      sm += v;
+    }
+    return 0.65 * mn + 0.35 * (sm / std::max<size_t>(1, opp_pool.size()));
+  };
+
+  // Stage 1: Full-budget C++ Double Oracle evolution
+  std::vector<thor::TeamPlan> init_plans(pop_size);
+  for (int i = 0; i < pop_size; ++i) {
+    init_plans[i] = (i < n_my_seeds)
+      ? my_seeds[i]
+      : thor::mutate_plan(base_st, team, my_seeds[i % n_my_seeds], 50.0, 30.0, rng);
+  }
+  std::vector<ScoredPlan> pop(pop_size);
+  #pragma omp parallel for schedule(dynamic) if(threads > 1) num_threads(threads)
+  for (int i = 0; i < pop_size; ++i) {
+    pop[i] = {init_plans[i], eval_my_fast(init_plans[i])};
+  }
+  evals += pop_size * static_cast<int>(opp_pool.size());
+  std::sort(pop.begin(), pop.end(), [](const ScoredPlan& a, const ScoredPlan& b) { return a.fitness > b.fitness; });
+
+  for (int wave = 0; wave < max_waves && elapsed_ms() < stage1_deadline; ++wave) {
+    for (int gen = 0; gen < 3 && elapsed_ms() < stage1_deadline; ++gen) {
+      const double sp = std::max(7.0, 48.0 * std::pow(0.86, wave * 2 + gen));
+      const double sa = std::max(4.0, 28.0 * std::pow(0.86, wave * 2 + gen));
+      const int elite = std::max(2, static_cast<int>(pop.size()) / 3);
+      std::vector<ScoredPlan> next_pop(pop.begin(), pop.begin() + elite);
+      const int n_children = std::max(0, pop_size - elite);
+      std::vector<thor::TeamPlan> children(n_children);
+      for (int c = 0; c < n_children; ++c) {
+        const auto& p1 = pop[static_cast<int>(rng.next() * elite) % elite].plan;
+        const int r2_max = std::min<int>(pop.size(), elite + 4);
+        const auto& p2 = pop[static_cast<int>(rng.next() * r2_max) % r2_max].plan;
+        children[c] = thor::mutate_plan(base_st, team, thor::crossover_plan(p1, p2, rng), sp, sa, rng);
+      }
+      std::vector<double> child_fit(n_children, 0.0);
+      #pragma omp parallel for schedule(dynamic) if(threads > 1) num_threads(threads)
+      for (int c = 0; c < n_children; ++c) {
+        child_fit[c] = eval_my_fast(children[c]);
+      }
+      evals += n_children * static_cast<int>(opp_pool.size());
+      for (int c = 0; c < n_children; ++c) next_pop.push_back({children[c], child_fit[c]});
+      pop = std::move(next_pop);
+      std::sort(pop.begin(), pop.end(), [](const ScoredPlan& a, const ScoredPlan& b) { return a.fitness > b.fitness; });
+    }
+
+    if (wave < max_counter_waves && elapsed_ms() < stage1_deadline && static_cast<int>(opp_pool.size()) < max_opp_pool) {
+      const int check_n = std::min<int>(5, pop.size());
+      const int counter_cands = (budget_ms >= 350.0) ? 16 : 10;
+      std::vector<thor::TeamPlan> cand_ops(counter_cands);
+      for (int c = 0; c < counter_cands; ++c) {
+        const auto& base_op = opp_pool[c % opp_pool.size()];
+        cand_ops[c] = thor::mutate_plan(base_st, enemy_team, base_op, 44.0, 28.0, rng);
+      }
+      std::vector<double> cand_vals(counter_cands, 1e18);
+      #pragma omp parallel for schedule(dynamic) if(threads > 1) num_threads(threads)
+      for (int c = 0; c < counter_cands; ++c) {
+        double avg_v = 0.0;
+        for (int k = 0; k < check_n; ++k) avg_v += sim_score_fast(pop[k].plan, cand_ops[c]);
+        cand_vals[c] = avg_v / check_n;
+      }
+      evals += counter_cands * check_n;
+      int best_c = 0;
+      for (int c = 1; c < counter_cands; ++c) {
+        if (cand_vals[c] < cand_vals[best_c]) best_c = c;
+      }
+      opp_pool.push_back(cand_ops[best_c]);
+      #pragma omp parallel for schedule(dynamic) if(threads > 1) num_threads(threads)
+      for (int i = 0; i < static_cast<int>(pop.size()); ++i) {
+        pop[i].fitness = eval_my_fast(pop[i].plan);
+      }
+      evals += static_cast<int>(pop.size()) * static_cast<int>(opp_pool.size());
+      std::sort(pop.begin(), pop.end(), [](const ScoredPlan& a, const ScoredPlan& b) { return a.fitness > b.fitness; });
+    }
+  }
+
+  // Pick diverse top-K elites from evolved population
+  std::vector<thor::TeamPlan> final_plans;
+  final_plans.reserve(top_k);
+  for (int i = 0; i < static_cast<int>(pop.size()) && static_cast<int>(final_plans.size()) < top_k; ++i) {
+    bool dup = false;
+    for (const auto& fp : final_plans) {
+      double diff = 0.0;
+      for (int k = 0; k < 3; ++k) {
+        diff += std::abs(fp.m[k].x - pop[i].plan.m[k].x) + std::abs(fp.m[k].y - pop[i].plan.m[k].y) +
+                std::abs(fp.m[k].tx - pop[i].plan.m[k].tx) + std::abs(fp.m[k].ty - pop[i].plan.m[k].ty) +
+                (fp.m[k].arma != pop[i].plan.m[k].arma ? 50.0 : 0.0);
+      }
+      if (diff < 18.0) { dup = true; break; }
+    }
+    if (!dup) final_plans.push_back(pop[i].plan);
+  }
+  while (static_cast<int>(final_plans.size()) < std::min<int>(top_k, pop.size())) {
+    final_plans.push_back(pop[final_plans.size()].plan);
+  }
+
+  const int final_k = static_cast<int>(final_plans.size());
+  const int final_m = static_cast<int>(opp_pool.size());
+
+  napi_value out_obj;
+  napi_create_object(env, &out_obj);
+
+  napi_value plans_ab, plans_ta;
+  void* plans_data = nullptr;
+  napi_create_arraybuffer(env, final_k * 21 * sizeof(double), &plans_data, &plans_ab);
+  napi_create_typedarray(env, napi_float64_array, final_k * 21, plans_ab, 0, &plans_ta);
+  double* plans_out = static_cast<double*>(plans_data);
+
+  napi_value mat_ab, mat_ta;
+  void* mat_data = nullptr;
+  napi_create_arraybuffer(env, final_k * final_m * sizeof(double), &mat_data, &mat_ab);
+  napi_create_typedarray(env, napi_float64_array, final_k * final_m, mat_ab, 0, &mat_ta);
+  double* mat_out = static_cast<double*>(mat_data);
+
+  for (int i = 0; i < final_k; ++i) {
+    thor::pack_team_plan(final_plans[i], plans_out + i * 21);
+  }
+
+  // Fast 2x2 / 3x3 zero-sum Nash value via regret matching (for Turn-2 subgame)
+  auto solve_mini_nash_value = [](const double sub[3][3], int R) -> double {
+    if (R == 1) return sub[0][0];
+    double r_reg[3] = {0, 0, 0}, c_reg[3] = {0, 0, 0};
+    double r_sum[3] = {0, 0, 0}, c_sum[3] = {0, 0, 0};
+    const int iters = 40;
+    for (int it = 0; it < iters; ++it) {
+      double rp[3], cp[3], rs = 0.0, cs = 0.0;
+      for (int a = 0; a < R; ++a) { rp[a] = std::max(0.0, r_reg[a]); rs += rp[a]; }
+      for (int b = 0; b < R; ++b) { cp[b] = std::max(0.0, c_reg[b]); cs += cp[b]; }
+      for (int a = 0; a < R; ++a) rp[a] = (rs > 1e-9) ? (rp[a] / rs) : (1.0 / R);
+      for (int b = 0; b < R; ++b) cp[b] = (cs > 1e-9) ? (cp[b] / cs) : (1.0 / R);
+      for (int a = 0; a < R; ++a) r_sum[a] += rp[a];
+      for (int b = 0; b < R; ++b) c_sum[b] += cp[b];
+      double ev = 0.0;
+      double row_u[3] = {0, 0, 0}, col_u[3] = {0, 0, 0};
+      for (int a = 0; a < R; ++a) {
+        for (int b = 0; b < R; ++b) {
+          row_u[a] += sub[a][b] * cp[b];
+          col_u[b] += sub[a][b] * rp[a];
+          ev += rp[a] * sub[a][b] * cp[b];
+        }
+      }
+      for (int a = 0; a < R; ++a) r_reg[a] += (row_u[a] - ev);
+      for (int b = 0; b < R; ++b) c_reg[b] += (ev - col_u[b]);
+    }
+    double val = 0.0;
+    for (int a = 0; a < R; ++a) {
+      for (int b = 0; b < R; ++b) {
+        val += (r_sum[a] / iters) * sub[a][b] * (c_sum[b] / iters);
+      }
+    }
+    return val;
+  };
+
+  // Stage 2: Exact Turn-1 Physics + AlphaStar Policy H=2 Mini-Nash + AlphaStar Value Head V(s_leaf)!
+  int as_evals = 0;
+  const int total_cells = final_k * final_m;
+  const bool do_h2_cfg = (h2_weight > 0.0 && t2_samples >= 1);
+  const double v1_blend = do_h2_cfg ? (as_value_blend * 0.25) : as_value_blend;
+  const double hard_deadline = budget_ms * 0.96;
+
+  #pragma omp parallel for schedule(dynamic) reduction(+:as_evals,evals) if(threads > 1) num_threads(threads)
+  for (int idx = 0; idx < total_cells; ++idx) {
+    const int i = idx / final_m;
+    const int j = idx % final_m;
+
+    thor::State sim1 = base_st;
+    thor::Move combined[7];
+    if (team == 1) thor::combine_moves(final_plans[i], opp_pool[j], combined);
+    else thor::combine_moves(opp_pool[j], final_plans[i], combined);
+    thor::resolve_turn(sim1, combined);
+    evals += 1;
+
+    if (sim1.outcome != 0) {
+      mat_out[idx] = (sim1.outcome == 3) ? 0.0 : ((sim1.outcome == team) ? 10000.0 : -10000.0);
+      continue;
+    }
+
+    const double v1_tac = thor::evaluate_state_cpp(sim1, team, w, nn);
+    const double now_ms = elapsed_ms();
+    if (now_ms > hard_deadline) {
+      mat_out[idx] = v1_tac;
+      continue;
+    }
+
+    const bool do_h2 = do_h2_cfg && (now_ms < budget_ms * 0.90);
+    thor::AlphaStarNetCPP::Output out1_my{}, out1_opp{};
+    as_net.forward_state(sim1, team, out1_my, do_h2);
+    as_net.forward_state(sim1, enemy_team, out1_opp, do_h2);
+    as_evals += 2;
+
+    const double v1_as = 0.5 * (static_cast<double>(out1_my.value) - static_cast<double>(out1_opp.value)) * 1800.0;
+    const double score1 = (1.0 - v1_blend) * v1_tac + v1_blend * v1_as;
+
+    if (!do_h2) {
+      mat_out[idx] = score1;
+      continue;
+    }
+
+    // Turn 2: AlphaStar's OWN Policy plays R x R subgame (1x1 at 100ms, 2x2 at 500ms, 3x3 at 2000ms)!
+    const int R = (now_ms < budget_ms * 0.80) ? t2_samples : 1;
+    thor::Rng local_rng(static_cast<uint32_t>(seed * 131 + idx * 17 + 7));
+    thor::TeamPlan my_t2[3], opp_t2[3];
+    my_t2[0] = thor::AlphaStarNetCPP::decode_greedy(sim1, team, out1_my);
+    opp_t2[0] = thor::AlphaStarNetCPP::decode_greedy(sim1, enemy_team, out1_opp);
+    for (int r = 1; r < R; ++r) {
+      const double temp = (r == 1) ? 0.65 : 0.95;
+      my_t2[r] = thor::AlphaStarNetCPP::decode_plan(sim1, team, out1_my, temp, &local_rng);
+      opp_t2[r] = thor::AlphaStarNetCPP::decode_plan(sim1, enemy_team, out1_opp, temp, &local_rng);
+    }
+
+    double sub_mat[3][3];
+    for (int a = 0; a < R; ++a) {
+      for (int b = 0; b < R; ++b) {
+        thor::State sim2 = sim1;
+        if (team == 1) thor::combine_moves(my_t2[a], opp_t2[b], combined);
+        else thor::combine_moves(opp_t2[b], my_t2[a], combined);
+        thor::resolve_turn(sim2, combined);
+        evals += 1;
+
+        if (sim2.outcome != 0) {
+          sub_mat[a][b] = (sim2.outcome == 3) ? 0.0 : ((sim2.outcome == team) ? 10000.0 : -10000.0);
+        } else {
+          thor::AlphaStarNetCPP::Output out2_my{}, out2_opp{};
+          as_net.forward_state(sim2, team, out2_my, false);
+          as_net.forward_state(sim2, enemy_team, out2_opp, false);
+          as_evals += 2;
+          const double v2_as = 0.5 * (static_cast<double>(out2_my.value) - static_cast<double>(out2_opp.value)) * 1800.0;
+          const double v2_tac = thor::evaluate_state_cpp(sim2, team, w, nn);
+          sub_mat[a][b] = (1.0 - as_value_blend) * v2_tac + as_value_blend * v2_as;
+        }
+      }
+    }
+    const double score2 = solve_mini_nash_value(sub_mat, R);
+    mat_out[idx] = (1.0 - h2_weight) * score1 + h2_weight * score2;
+  }
+
+  napi_value v_k, v_m, v_evals, v_as_evals;
+  napi_create_int32(env, final_k, &v_k);
+  napi_create_int32(env, final_m, &v_m);
+  napi_create_int32(env, evals, &v_evals);
+  napi_create_int32(env, as_evals, &v_as_evals);
+
+  napi_set_named_property(env, out_obj, "plans", plans_ta);
+  napi_set_named_property(env, out_obj, "matrix", mat_ta);
+  napi_set_named_property(env, out_obj, "topK", v_k);
+  napi_set_named_property(env, out_obj, "topM", v_m);
+  napi_set_named_property(env, out_obj, "evals", v_evals);
+  napi_set_named_property(env, out_obj, "asEvals", v_as_evals);
+  return out_obj;
+}
+
 static napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor props[] = {
     {"simulateTurn", nullptr, napi_simulate_turn, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"runDoubleOracle", nullptr, napi_run_double_oracle, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"runDoubleOracleH2", nullptr, napi_run_double_oracle_h2, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"runDoubleOracleAlphaStar", nullptr, napi_run_double_oracle_alphastar, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"alphastarForward", nullptr, napi_alphastar_forward, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"evalMatrix", nullptr, napi_eval_matrix, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"runSmMcts", nullptr, napi_run_sm_mcts, nullptr, nullptr, nullptr, napi_default, nullptr},
   };

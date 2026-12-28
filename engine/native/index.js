@@ -258,10 +258,79 @@ function run_sm_mcts_native(eng, my_plans, opp_plans, weights, { team = 1, time_
   return native.runSmMcts(st, my_buf, opp_buf, w_buf, team, time_budget_ms, seed | 0, max_depth, c_explore);
 }
 
+function alphastar_forward_native(eng, as_weights, team) {
+  if (!native || !native.alphastarForward) return null;
+  const st = pack_engine_state(eng);
+  return native.alphastarForward(st, as_weights, team);
+}
+
+function run_double_oracle_alphastar_native({
+  eng,
+  my_seeds,
+  opp_seeds,
+  weights,
+  nn_sizes = null,
+  nn_params = null,
+  nn_blend = 0,
+  as_weights,
+  as_value_blend = 0.65,
+  h2_weight = 0.45,
+  team = 1,
+  time_budget_ms = 80,
+  seed = 1,
+  pop_size = 20,
+  top_k = 6,
+  threads = 1,
+}) {
+  if (!native || !native.runDoubleOracleAlphaStar) throw new Error('Addon nativo C++ AlphaStar não compilado');
+  const enemy_team = team === 1 ? 2 : 1;
+  const st = pack_engine_state(eng);
+  const my_buf = pack_plans_batch(my_seeds, team);
+  const opp_buf = pack_plans_batch(opp_seeds, enemy_team);
+  const w_buf = pack_eval_weights(weights);
+  const sizes_buf = nn_sizes ? Int32Array.from(nn_sizes) : new Int32Array(0);
+  const params_buf = nn_params instanceof Float32Array ? nn_params : Float32Array.from(nn_params || []);
+
+  const res = native.runDoubleOracleAlphaStar(
+    st,
+    my_buf,
+    opp_buf,
+    w_buf,
+    sizes_buf,
+    params_buf,
+    nn_blend,
+    as_weights,
+    as_value_blend,
+    h2_weight,
+    team,
+    time_budget_ms,
+    seed | 0,
+    pop_size,
+    top_k,
+    threads
+  );
+
+  const plans = [];
+  for (let i = 0; i < res.topK; i += 1) {
+    plans.push(unpack_plan_from_buf(res.plans, i * 21));
+  }
+  const matrix = [];
+  for (let i = 0; i < res.topK; i += 1) {
+    const row = new Array(res.topM);
+    for (let j = 0; j < res.topM; j += 1) {
+      row[j] = res.matrix[i * res.topM + j];
+    }
+    matrix.push(row);
+  }
+  return { plans, matrix, evals: res.evals, as_evals: res.asEvals };
+}
+
 module.exports = {
   is_native_available,
   simulate_turn_native,
   run_double_oracle_native,
+  run_double_oracle_alphastar_native,
+  alphastar_forward_native,
   eval_matrix_native,
   run_sm_mcts_native,
   pack_engine_state,

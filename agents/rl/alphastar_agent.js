@@ -2,7 +2,12 @@
 
 const fs = require('node:fs');
 const { WEAPONS, generate_scenario, mulberry32 } = require('../../engine/js/index.js');
-const { is_native_available, run_double_oracle_native } = require('../../engine/native/index.js');
+const {
+  is_native_available,
+  run_double_oracle_native,
+  run_double_oracle_alphastar_native,
+  alphastar_forward_native,
+} = require('../../engine/native/index.js');
 const {
   DEFAULT_WEIGHTS,
   generate_candidates,
@@ -31,8 +36,11 @@ const ALPHASTAR_LOADOUTS = Object.freeze([
   ],
 ]);
 
-function choose_alphastar_loadout(equipe, rng) {
-  const cenario = rng() < 0.72 ? 0 : 1;
+function choose_alphastar_loadout(equipe, rng, evolved_loadouts = null) {
+  if (evolved_loadouts && Array.isArray(evolved_loadouts.pool) && evolved_loadouts.pool.length > 0) {
+    return pick_evolved_loadout(evolved_loadouts, equipe, rng);
+  }
+  const cenario = rng() < 0.55 ? 0 : 1;
   const ships = ALPHASTAR_LOADOUTS[Math.floor(rng() * ALPHASTAR_LOADOUTS.length)].map((s) => ({ ...s }));
   return {
     equipe,
@@ -48,10 +56,17 @@ const {
   decode_alphastar_plan,
 } = require('./alphastar_net.js');
 
+function fast_alphastar_forward(eng, team, net) {
+  if (is_native_available() && net && net.raw_weights) {
+    const out = alphastar_forward_native(eng, net.raw_weights, team);
+    if (out) return out;
+  }
+  return net.forward(encode_obs_12x16(eng, team));
+}
+
 function sample_alphastar_seeds(eng, team, net, count, rng) {
   if (!net || count <= 0) return [];
-  const obs = encode_obs_12x16(eng, team);
-  const fwd = net.forward(obs);
+  const fwd = fast_alphastar_forward(eng, team, net);
   const plans = [];
   // Semente 0: saída greedy (argmax) da rede AlphaStar
   plans.push(decode_alphastar_plan(eng, team, fwd, { temp: 0.0, rng: null }));
@@ -64,7 +79,7 @@ function sample_alphastar_seeds(eng, team, net, count, rng) {
 
 /**
  * Agente AlphaStar-Pure: executa o Transformer Entity Self-Attention v2 (treinado em GPU via Self-Play League)
- * diretamente em JS puro (~8 ms/turno, sem busca).
+ * diretamente (~0.28 ms/turno em C++ ou ~8 ms em JS puro, sem busca).
  */
 function create_alphastar_pure_agent({
   name = 'alphastar-pure',
@@ -78,13 +93,12 @@ function create_alphastar_pure_agent({
     paradigm: 'dl-alphastar-transformer-pure',
     choose_loadout({ equipe, seed, rng }) {
       const r = rng || mulberry32(seed || 1);
-      return choose_alphastar_loadout(equipe, r);
+      return choose_alphastar_loadout(equipe, r, evolved_loadouts);
     },
     plan_turn(eng, team, { seed = 1, rng } = {}) {
       const r = rng || mulberry32(seed || 1);
       if (!net) return [];
-      const obs = encode_obs_12x16(eng, team);
-      const fwd = net.forward(obs);
+      const fwd = fast_alphastar_forward(eng, team, net);
       return decode_alphastar_plan(eng, team, fwd, { temp, rng: temp > 0 ? r : null });
     },
   };
@@ -124,7 +138,7 @@ function create_alphastar_search_agent({
     paradigm: 'hybrid-alphastar-transformer-cpp-double-oracle',
     choose_loadout({ equipe, seed, rng }) {
       const r = rng || mulberry32(seed || 1);
-      return choose_alphastar_loadout(equipe, r);
+      return choose_alphastar_loadout(equipe, r, evolved_loadouts);
     },
     plan_turn(eng, team, { time_budget_ms = 80, seed = 1, rng } = {}) {
       const r = rng || mulberry32(seed || 1);
@@ -173,7 +187,102 @@ function create_alphastar_search_agent({
   };
 }
 
+/**
+ * Agente AlphaStar-H2 (AlphaZero-style):
+ * Stage 1: Double Oracle contínuo em C++17 com sementes neurais (AlphaStar Policy) + heurísticas.
+ * Stage 2: Avalia a matriz final K x M com o Value Head V(s) da própria AlphaStar em C++ (0.28ms/eval)
+ *          + Lookahead H=2 onde a própria Policy da AlphaStar joga o Turno 2 pelos dois lados!
+ */
+function create_alphastar_h2_agent({
+  name = 'alphastar-h2',
+  model_path = DEFAULT_ALPHASTAR_JSON_PATH,
+  nnue_model_path = null,
+  nn_blend = 0.35,
+  as_value_blend = 0.65,
+  h2_weight = 0.45,
+  weights = DEFAULT_WEIGHTS,
+  evolved_loadouts = null,
+  my_neural_seeds = 8,
+  opp_neural_seeds = 5,
+  pop_size = 24,
+  top_k = 7,
+  regret_iters = 250,
+  threads = 1,
+} = {}) {
+  const net = load_alphastar_net(model_path);
+  let nn_sizes = null;
+  let nn_params = null;
+  if (nn_blend > 0 && nnue_model_path && fs.existsSync(nnue_model_path)) {
+    const data = JSON.parse(fs.readFileSync(nnue_model_path, 'utf8'));
+    const mlp = CompactMLP.fromJSON(data.network || data);
+    nn_sizes = mlp.sizes;
+    nn_params = mlp.get_flat_params();
+  }
+
+  return {
+    name,
+    paradigm: 'alphazero-alphastar-cpp-value-h2',
+    choose_loadout({ equipe, seed, rng }) {
+      const r = rng || mulberry32(seed || 1);
+      return choose_alphastar_loadout(equipe, r, evolved_loadouts);
+    },
+    plan_turn(eng, team, { time_budget_ms = 100, seed = 1, rng } = {}) {
+      const r = rng || mulberry32(seed || 1);
+      const enemy_team = team === 1 ? 2 : 1;
+
+      // Escala automaticamente sementes, população e topK conforme o budget de tempo (anytime)
+      const dyn_my_seeds = time_budget_ms >= 1100 ? Math.max(my_neural_seeds, 14) : time_budget_ms >= 350 ? Math.max(my_neural_seeds, 10) : my_neural_seeds;
+      const dyn_opp_seeds = time_budget_ms >= 1100 ? Math.max(opp_neural_seeds, 8) : time_budget_ms >= 350 ? Math.max(opp_neural_seeds, 6) : opp_neural_seeds;
+      const dyn_pop = time_budget_ms >= 1100 ? Math.max(pop_size, 64) : time_budget_ms >= 350 ? Math.max(pop_size, 44) : pop_size;
+      const dyn_top_k = time_budget_ms >= 1100 ? Math.max(top_k, 14) : time_budget_ms >= 350 ? Math.max(top_k, 10) : top_k;
+
+      const t0 = performance.now();
+      const my_neural = sample_alphastar_seeds(eng, team, net, dyn_my_seeds, r);
+      const opp_neural = sample_alphastar_seeds(eng, enemy_team, net, dyn_opp_seeds, r);
+
+      if (!is_native_available() || !net || !net.raw_weights) {
+        return my_neural[0] || generate_candidates(eng, team, 1, r, weights)[0];
+      }
+
+      const my_heur = generate_candidates(eng, team, 4, r, weights);
+      const opp_heur = generate_candidates(eng, enemy_team, 3, r, DEFAULT_WEIGHTS);
+      const my_seeds = [...my_neural, ...my_heur];
+      const opp_seeds = [...opp_neural, ...opp_heur];
+
+      const elapsed = performance.now() - t0;
+      const search_budget = Math.max(20, time_budget_ms - elapsed);
+
+      const res = run_double_oracle_alphastar_native({
+        eng,
+        my_seeds,
+        opp_seeds,
+        weights,
+        nn_sizes,
+        nn_params,
+        nn_blend: nn_params ? nn_blend : 0.0,
+        as_weights: net.raw_weights,
+        as_value_blend,
+        h2_weight,
+        team,
+        time_budget_ms: search_budget,
+        seed,
+        pop_size: dyn_pop,
+        top_k: dyn_top_k,
+        threads,
+      });
+
+      if (!res.plans || res.plans.length === 0) return my_seeds[0];
+      if (res.plans.length === 1) return res.plans[0];
+
+      const { row_strategy } = solve_nash_regret_matching(res.matrix, regret_iters);
+      const chosen_idx = sample_distribution(row_strategy, r);
+      return res.plans[chosen_idx] || res.plans[0];
+    },
+  };
+}
+
 module.exports = {
   create_alphastar_pure_agent,
   create_alphastar_search_agent,
+  create_alphastar_h2_agent,
 };

@@ -61,6 +61,7 @@ class AlphaStarNetJS {
     const bin_path = path.join(path.dirname(manifest_path), meta.bin_file);
     const buf = fs.readFileSync(bin_path);
     const all = new Float32Array(buf.buffer, buf.byteOffset, buf.byteLength / 4);
+    this.raw_weights = all;
     this.meta = meta;
     this.t = {};
     for (const [k, info] of Object.entries(meta.tensors)) {

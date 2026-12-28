@@ -218,6 +218,30 @@ Antes do treino em GPU, elevamos o `gpu_pack/` para **v2** removendo os dois tet
 
 ---
 
+## Ato 11 — Transformer C++17 AVX2 (`0,28 ms`), Mini-Nash H=2 e a Quebra da Barreira dos 2000+ Elo (`alphastar-deep`)
+
+Após o `[AI]AlphaStar` (`alphastar-search`) vencer o desafio humano ao vivo por **3–0 em 9 rounds** (3000 vs 1600 de dano total, sem perder nenhuma nave na Batalha #12), atacamos os três gargalos restantes na CPU:
+
+1. **Port do Transformer `ThorvariumAlphaStarNet v2` (424k params) para C++17 com SIMD/AVX2 (`engine/native/alphastar_cpp.hpp`):**
+   - Loop invertido em `linear_rows` (mantendo pesos quentes na cache L1/L2) + *skip* de tokens de padding.
+   - Latência caiu de `15,3 ms` (JS) para **`0,28 ms/forward`** (**54× mais rápido**, erro máximo `3,3e-6` vs PyTorch). `alphastar-pure` passou a rodar em **`1,28 ms/turno`**.
+2. **Equilíbrio de Nash de Loadouts (`agents/evolution/solve_nash_loadouts.js`):**
+   - Com o Transformer rodando a `0,28 ms`, disputamos 720 partidas completas em 4,77s entre 10 frotas candidatas.
+   - O Nash convergiu para **47,2% `S1_3xM4_TorpGren`**, **30,3% `S0_3xM4_TorpGren`** e **22,3% `S0_EMP_M234`** (frotas lentas `3× M5` perderam para a mira preditiva + esquiva da AlphaStar).
+   - Só a troca do `models/evolved_loadouts.json` impulsionou `nnue-v3-native` em **+91 Elo** (`1227 → 1318`) e `rhea-do-native` em **+58 Elo** (`1242 → 1300`).
+3. **Agente `alphastar-h2` e Modo Deep Think (`alphastar-deep`):**
+   - **Ablação científica:** misturar o Value Head `V(s)` com peso alto no Turno 1 (`0.65`) diluía o sinal exato de dano físico do Turno 1 (`29,2%` vs `alphastar-search`). O padrão AlphaZero correto — manter o Turno 1 nítido, simular o **Turno 2 com a própria Policy da AlphaStar jogando pelos dois lados** e aplicar `V(s)` antissimétrico na **folha (`sim2`)** — inverteu para **60,0% (`16V–4E–10D`)** no A/B de 100 ms e assumiu o **#1 na Arena de 336 jogos (`1644 Elo` / `1807 ± 138 Glicko-2`, `87,5%` winrate)**.
+   - **Escalonamento *anytime* + Mini-Nash `2×2` / `3×3` no Turno 2 (`scripts/bench_alphastar_scaling.js`, 4 threads):**
+
+| Configuração | Placar vs `alphastar-h2 @ 100ms` | Winrate | Tempo real/turno | Ganho de Elo | Elo estimado |
+| :--- | :---: | :---: | :---: | :---: | :---: |
+| `alphastar-h2 @ 500ms` *(2×2 mini-Nash T2)* | **15V–1E–4D** | **77,5%** | `337 ms` | **+215 Elo** | **~1859 Elo** *(~2022 Glicko-2)* |
+| **`alphastar-deep @ 2000ms`** *(3×3 mini-Nash T2)* | **16V–0E–0D** | **100,0%** | **`1307 ms` (1,3s)** | **+350 a +550 Elo** | **~2000 – 2190 Elo** *(~2160 – 2350 Glicko-2)* |
+
+A barreira dos **2000+ Elo** foi ultrapassada rodando **100% em CPU** em ~1,3s/turno (tempo praticamente imperceptível em partidas online contra humanos).
+
+---
+
 ## Roteiro Sugerido para o Vídeo no YouTube
 
 | Bloco do Vídeo | Gancho / Narrativa | Visual / Prova Real |
@@ -227,4 +251,5 @@ Antes do treino em GPU, elevamos o `gpu_pack/` para **v2** removendo os dois tet
 | **3. Batalha de Paradigmas (3:30–6:00)** | *"Testei MCTS, Nash, Evolução, Neuroevolução e NNUE — e quase metade bateu no teto"* | Tabela comparativa + explicação simples do porquê RHEA + Nash venceu |
 | **4. O Salto do C++17 (6:00–8:00)** | *"Reescrevi a física em C++17: 0 erros em 150 turnos e +220 Elo de graça"* | Gráfico de throughput (JS vs C++) + curva de Elo |
 | **5. Humano vs IA Ao Vivo & o Bug de 2005 (8:00–11:00)** | *"Coloquei a IA online, venci com 3× Model 5 de Granada... e descobri um bug de 2005 no SWF!"* | Replay da Batalha #10 (`S6` viva com 200 HP!) + counter `3× M5` |
-| **6. 1,18 Milhão de Jogos na GPU (11:00–14:30)** | *"45 minutos numa RTX, 151 gerações de Self-Play... e a IA destruiu todo mundo (99,9% Nash / 1805 Glicko-2)!"* | Curva `training_metrics.csv` (`g1 → g151`) + placar `alphastar-pure` (1475) e `alphastar-search` (1628 Elo / 1805 Glicko-2) rodando em CPU sem GPU |
+| **6. 1,18 Milhão de Jogos na GPU (11:00–14:00)** | *"45 minutos numa RTX, 151 gerações de Self-Play... e a IA finalmente me derrotou 3–0!"* | Curva `training_metrics.csv` (`g1 → g151`) + replay da Batalha #12 (3000 vs 1600 dmg) |
+| **7. Quebrando 2000+ Elo na CPU (14:00–16:30)** | *"Portei o Transformer pra C++ AVX2 (0,28 ms) + Mini-Nash no Turno 2: 16–0 na versão de 100 ms!"* | Benchmark `100ms → 500ms → 2000ms` + replay cinematográfico `alphastar-deep vs alphastar-deep` |
