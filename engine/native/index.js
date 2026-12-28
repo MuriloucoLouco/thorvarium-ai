@@ -1,0 +1,267 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+
+const ADDON_PATH = path.join(__dirname, 'thorvarium_native.node');
+const STATE_DOUBLES = 163;
+const MOVE_DOUBLES = 7;
+
+let native = null;
+if (fs.existsSync(ADDON_PATH)) {
+  try {
+    native = require(ADDON_PATH);
+  } catch (_) {
+    native = null;
+  }
+}
+
+function is_native_available() {
+  return native !== null;
+}
+
+function pack_engine_state(eng) {
+  const buf = new Float64Array(STATE_DOUBLES);
+  buf[0] = eng.round || 1;
+  buf[1] =
+    eng.outcome === 'team1' || eng.outcome === 'team1_win'
+      ? 1
+      : eng.outcome === 'team2' || eng.outcome === 'team2_win'
+        ? 2
+        : eng.outcome === 'draw'
+          ? 3
+          : 0;
+  const sc = eng.scenario || { cenario: 0, asteroids: [], black_hole: null };
+  buf[2] = sc.cenario || 0;
+  const asts = Array.isArray(sc.asteroids) ? sc.asteroids : [];
+  buf[3] = Math.min(12, asts.length);
+  buf[4] = sc.black_hole ? 1 : 0;
+  buf[5] = sc.black_hole ? sc.black_hole.x : 0;
+  buf[6] = sc.black_hole ? sc.black_hole.y : 0;
+
+  const dests = (sc.black_hole && sc.black_hole.destinations) || {};
+  for (let i = 1; i <= 6; i += 1) {
+    const px = dests[`pbx${i}`];
+    const py = dests[`pby${i}`];
+    buf[7 + (i - 1) * 2] = px !== undefined ? px : Number.NaN;
+    buf[8 + (i - 1) * 2] = py !== undefined ? py : Number.NaN;
+  }
+
+  for (let i = 1; i <= 6; i += 1) {
+    const s = eng.ships.get(i);
+    if (!s) continue;
+    const off = 19 + (i - 1) * 18;
+    buf[off] = s.id;
+    buf[off + 1] = s.team;
+    buf[off + 2] = s.model;
+    buf[off + 3] = s.arma1;
+    buf[off + 4] = s.arma2;
+    buf[off + 5] = s.hp;
+    buf[off + 6] = s.max_hp;
+    buf[off + 7] = s.speed;
+    buf[off + 8] = s.x;
+    buf[off + 9] = s.y;
+    buf[off + 10] = s.prev_x ?? s.x;
+    buf[off + 11] = s.prev_y ?? s.y;
+    buf[off + 12] = s.rotation;
+    buf[off + 13] = s.alive ? 1 : 0;
+    buf[off + 14] = s.shield ? 1 : 0;
+    buf[off + 15] = s.cloaked ? 1 : 0;
+    buf[off + 16] = s.can_cloak ? 1 : 0;
+    buf[off + 17] = s.disabled ? 1 : 0;
+  }
+
+  for (let k = 0; k < Math.min(12, asts.length); k += 1) {
+    const off = 127 + k * 3;
+    buf[off] = asts[k].x;
+    buf[off + 1] = asts[k].y;
+    buf[off + 2] = asts[k].frame || 1;
+  }
+
+  return buf;
+}
+
+function pack_moves_list(moves, team) {
+  const buf = new Float64Array(3 * MOVE_DOUBLES);
+  const base_id = team === 1 ? 1 : 4;
+  const by_id = new Map();
+  for (const m of moves || []) by_id.set(m.ship_id, m);
+  for (let k = 0; k < 3; k += 1) {
+    const m = by_id.get(base_id + k);
+    if (!m) continue;
+    const off = k * MOVE_DOUBLES;
+    buf[off] = m.ship_id;
+    buf[off + 1] = m.x;
+    buf[off + 2] = m.y;
+    buf[off + 3] = m.rotation;
+    buf[off + 4] = m.arma;
+    buf[off + 5] = m.tx;
+    buf[off + 6] = m.ty;
+  }
+  return buf;
+}
+
+function pack_plans_batch(plans, team) {
+  const buf = new Float64Array(plans.length * 21);
+  for (let i = 0; i < plans.length; i += 1) {
+    buf.set(pack_moves_list(plans[i], team), i * 21);
+  }
+  return buf;
+}
+
+function unpack_plan_from_buf(buf, offset) {
+  const out = [];
+  for (let k = 0; k < 3; k += 1) {
+    const o = offset + k * MOVE_DOUBLES;
+    const sid = Math.round(buf[o]);
+    if (sid <= 0) continue;
+    out.push({
+      ship_id: sid,
+      x: buf[o + 1],
+      y: buf[o + 2],
+      rotation: buf[o + 3],
+      arma: Math.round(buf[o + 4]),
+      tx: buf[o + 5],
+      ty: buf[o + 6],
+    });
+  }
+  return out;
+}
+
+function pack_eval_weights(w) {
+  return Float64Array.from([
+    w.hp_own,
+    w.hp_enemy,
+    w.alive_bonus,
+    w.low_hp_enemy_bonus,
+    w.disabled_enemy_bonus,
+    w.disabled_own_penalty,
+    w.cloak_ready_bonus,
+    w.center_control,
+    w.aoe_spread_penalty,
+    w.hazard_penalty,
+  ]);
+}
+
+function simulate_turn_native(eng, team1_moves, team2_moves) {
+  if (!native) throw new Error('Addon nativo C++ não compilado');
+  const st = pack_engine_state(eng);
+  const m1 = pack_moves_list(team1_moves, 1);
+  const m2 = pack_moves_list(team2_moves, 2);
+  native.simulateTurn(st, m1, m2);
+
+  const ships = [];
+  for (let i = 1; i <= 6; i += 1) {
+    const off = 19 + (i - 1) * 18;
+    ships.push({
+      id: Math.round(st[off]),
+      team: Math.round(st[off + 1]),
+      hp: st[off + 5],
+      x: st[off + 8],
+      y: st[off + 9],
+      alive: st[off + 13] > 0.5,
+      disabled: st[off + 17] > 0.5,
+      cloaked: st[off + 15] > 0.5,
+      can_cloak: st[off + 16] > 0.5,
+    });
+  }
+  const outcome_code = Math.round(st[1]);
+  const outcome =
+    outcome_code === 1 ? 'team1' : outcome_code === 2 ? 'team2' : outcome_code === 3 ? 'draw' : null;
+  return { round: Math.round(st[0]), outcome, ships };
+}
+
+function run_double_oracle_native({
+  eng,
+  my_seeds,
+  opp_seeds,
+  weights,
+  nn_sizes = null,
+  nn_params = null,
+  nn_blend = 0,
+  team = 1,
+  time_budget_ms = 50,
+  seed = 1,
+  pop_size = 16,
+  top_k = 6,
+  horizon = 1,
+}) {
+  if (!native) throw new Error('Addon nativo C++ não compilado');
+  const enemy_team = team === 1 ? 2 : 1;
+  const st = pack_engine_state(eng);
+  const my_buf = pack_plans_batch(my_seeds, team);
+  const opp_buf = pack_plans_batch(opp_seeds, enemy_team);
+  const w_buf = pack_eval_weights(weights);
+  const sizes_buf = nn_sizes ? Int32Array.from(nn_sizes) : new Int32Array(0);
+  const params_buf = nn_params instanceof Float32Array ? nn_params : Float32Array.from(nn_params || []);
+
+  const fn = horizon >= 2 && native.runDoubleOracleH2 ? native.runDoubleOracleH2 : native.runDoubleOracle;
+  const res = fn(
+    st,
+    my_buf,
+    opp_buf,
+    w_buf,
+    sizes_buf,
+    params_buf,
+    nn_blend,
+    team,
+    time_budget_ms,
+    seed | 0,
+    pop_size,
+    top_k
+  );
+
+  const plans = [];
+  for (let i = 0; i < res.topK; i += 1) {
+    plans.push(unpack_plan_from_buf(res.plans, i * 21));
+  }
+  const matrix = [];
+  for (let i = 0; i < res.topK; i += 1) {
+    const row = new Array(res.topM);
+    for (let j = 0; j < res.topM; j += 1) {
+      row[j] = res.matrix[i * res.topM + j];
+    }
+    matrix.push(row);
+  }
+
+  return { plans, matrix, evals: res.evals };
+}
+
+function eval_matrix_native(eng, my_plans, opp_plans, weights, team) {
+  if (!native) throw new Error('Addon nativo C++ não compilado');
+  const enemy_team = team === 1 ? 2 : 1;
+  const st = pack_engine_state(eng);
+  const my_buf = pack_plans_batch(my_plans, team);
+  const opp_buf = pack_plans_batch(opp_plans, enemy_team);
+  const w_buf = pack_eval_weights(weights);
+  const flat = native.evalMatrix(st, my_buf, opp_buf, w_buf, team);
+  const K = my_plans.length;
+  const M = opp_plans.length;
+  const matrix = [];
+  for (let i = 0; i < K; i += 1) {
+    const row = new Array(M);
+    for (let j = 0; j < M; j += 1) row[j] = flat[i * M + j];
+    matrix.push(row);
+  }
+  return matrix;
+}
+
+function run_sm_mcts_native(eng, my_plans, opp_plans, weights, { team = 1, time_budget_ms = 50, seed = 1, max_depth = 3, c_explore = 0.85 } = {}) {
+  if (!native) throw new Error('Addon nativo C++ não compilado');
+  const enemy_team = team === 1 ? 2 : 1;
+  const st = pack_engine_state(eng);
+  const my_buf = pack_plans_batch(my_plans, team);
+  const opp_buf = pack_plans_batch(opp_plans, enemy_team);
+  const w_buf = pack_eval_weights(weights);
+  return native.runSmMcts(st, my_buf, opp_buf, w_buf, team, time_budget_ms, seed | 0, max_depth, c_explore);
+}
+
+module.exports = {
+  is_native_available,
+  simulate_turn_native,
+  run_double_oracle_native,
+  eval_matrix_native,
+  run_sm_mcts_native,
+  pack_engine_state,
+  pack_moves_list,
+};

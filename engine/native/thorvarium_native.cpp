@@ -1,0 +1,1708 @@
+#include <node_api.h>
+#include <cmath>
+#include <cstdint>
+#include <cstring>
+#include <algorithm>
+#include <array>
+#include <vector>
+#include <chrono>
+
+namespace thor {
+
+static constexpr double PI = 3.14159265358979323846;
+static constexpr double DEG_TO_RAD = PI / 180.0;
+
+static constexpr double ARENA_MIN_X = 41.0;
+static constexpr double ARENA_MIN_Y = 43.0;
+static constexpr double ARENA_WIDTH = 620.0;
+static constexpr double ARENA_HEIGHT = 470.0;
+static constexpr double ARENA_MAX_X = ARENA_MIN_X + ARENA_WIDTH;
+static constexpr double ARENA_MAX_Y = ARENA_MIN_Y + ARENA_HEIGHT;
+
+static constexpr int TOTAL_SHIPS = 6;
+static constexpr int SIM_STEPS = 50;
+static constexpr int MOVEMENT_FRAMES = 49;
+static constexpr int LASER_START_STEP = 13;
+static constexpr int LASER_END_STEP = 17;
+static constexpr int POST_TURN_TICKS = 30;
+
+static constexpr double VTORPEDO = 10.0;
+static constexpr double DANOTORPEDO = 300.0;
+static constexpr double DANOGRANADA = 200.0;
+static constexpr double DANOASTEROIDE = 20.0;
+static constexpr double DANOLASER = 20.0;
+static constexpr double DANOAUTODESTRUCT = 800.0;
+
+static constexpr int W_NONE = 0;
+static constexpr int W_LASER = 1;
+static constexpr int W_TORPEDO = 2;
+static constexpr int W_TRIPLE_TORPEDO = 3;
+static constexpr int W_SHIELD = 4;
+static constexpr int W_CLOAK = 5;
+static constexpr int W_AUTODESTRUCT = 6;
+static constexpr int W_EMP = 7;
+static constexpr int W_GRENADE = 8;
+
+struct AABB {
+  double xmin, xmax, ymin, ymax;
+};
+
+struct ShipModelSpec {
+  double centro_ty;
+  AABB bounds;
+  double speed;
+  double max_hp;
+};
+
+static constexpr ShipModelSpec MODEL_SPECS[6] = {
+  {0.0, {0, 0, 0, 0}, 240.0, 800.0},
+  {1.25, {-13.2, 13.25, -12.8, 12.75}, 360.0, 400.0},
+  {1.25, {-14.1, 14.15, -12.05, 12.0}, 300.0, 600.0},
+  {0.0, {-12.55, 12.6, -14.65, 14.6}, 240.0, 800.0},
+  {0.0, {-11.95, 11.95, -13.25, 13.3}, 180.0, 1000.0},
+  {1.25, {-14.0, 14.0, -14.8, 14.8}, 120.0, 1200.0},
+};
+
+static constexpr double NAVE_OFF_TX = -0.6;
+static constexpr double NAVE_OFF_TY = -5.75;
+static constexpr AABB CENTRO_BOUNDS = {-8.85, 8.85, -8.85, 8.85};
+static constexpr AABB TORP_BOLA_BOUNDS = {-7.15, 7.15, -7.15, 7.15};
+static constexpr double TRIPLE_SCALE = 0.8;
+static constexpr AABB LASER_GAMBI_BOUNDS = {-1.0, 1.0, -1.0, 1.0};
+static constexpr double LASER_GAMBI_TY[23] = {
+  29.0, 63.8, 98.6, 133.4, 168.2, 203.0, 237.8, 272.6, 307.4, 342.2,
+  377.0, 411.8, 446.6, 481.4, 516.2, 551.0, 593.05, 626.65, 660.25,
+  693.85, 727.45, 761.05, 794.65
+};
+static constexpr AABB GRAN_FLIGHT_BOUNDS = {-3.05, 3.05, -3.05, 3.05};
+static constexpr AABB GRAN_EXP_BOUNDS = {-24.8, 24.65, -24.65, 24.75};
+static constexpr double GRAN_EXP_SCALES[11] = {
+  0.1999969482421875, 0.5099945068359375, 0.8199920654296875,
+  1.1299896240234375, 1.4399871826171875, 1.3520050048828125,
+  1.264007568359375, 1.1760101318359375, 1.0880126953125,
+  1.0, 0.1999969482421875
+};
+static constexpr AABB AUTODESTRUCT_BOUNDS = {-48.5, 48.5, -48.5, 48.5};
+static constexpr AABB EMP_BOUNDS = {-50.5, 69.65, -61.2, 58.95};
+
+struct AstFrameSpec {
+  double sx, sy, tx, ty;
+};
+static constexpr AstFrameSpec AST_FRAMES[6] = {
+  {1.0, 1.0, 16.05, 17.1},
+  {1.0, 1.0, 16.05, 17.1},
+  {0.583251953125, 0.66619873046875, 0.15, 5.15},
+  {0.583251953125, 0.7513275146484375, 9.05, 8.5},
+  {0.4024810791015625, 0.5569000244140625, 2.95, 1.25},
+  {0.7352447509765625, 0.673187255859375, 3.45, 4.05},
+};
+static constexpr AABB BH_BOUNDS = {
+  4.0002593994140625, 64.00001525878906,
+  4.0002593994140625, 64.00018310546875
+};
+
+inline double quantize_twips(double px) {
+  return std::trunc(px * 20.0) / 20.0;
+}
+
+inline double flash_rotation_deg(double dx, double dy) {
+  return (-180.0 * std::atan2(dx, dy)) / PI;
+}
+
+inline AABB transform_rect_to_aabb(const AABB& rect, double x, double y, double rotation, double scale) {
+  const double rad = rotation * DEG_TO_RAD;
+  const double c = std::cos(rad);
+  const double s = std::sin(rad);
+  const double x0 = rect.xmin * scale;
+  const double x1 = rect.xmax * scale;
+  const double y0 = rect.ymin * scale;
+  const double y1 = rect.ymax * scale;
+
+  const double gx0 = x + x0 * c - y0 * s;
+  const double gy0 = y + x0 * s + y0 * c;
+  const double gx1 = x + x1 * c - y0 * s;
+  const double gy1 = y + x1 * s + y0 * c;
+  const double gx2 = x + x0 * c - y1 * s;
+  const double gy2 = y + x0 * s + y1 * c;
+  const double gx3 = x + x1 * c - y1 * s;
+  const double gy3 = y + x1 * s + y1 * c;
+
+  return {
+    quantize_twips(std::min({gx0, gx1, gx2, gx3})),
+    quantize_twips(std::max({gx0, gx1, gx2, gx3})),
+    quantize_twips(std::min({gy0, gy1, gy2, gy3})),
+    quantize_twips(std::max({gy0, gy1, gy2, gy3})),
+  };
+}
+
+inline bool aabb_intersects(const AABB& a, const AABB& b) {
+  return a.xmin <= b.xmax && a.xmax >= b.xmin && a.ymin <= b.ymax && a.ymax >= b.ymin;
+}
+
+struct Ship {
+  int id;
+  int team;
+  int model;
+  int arma1;
+  int arma2;
+  double hp;
+  double max_hp;
+  double speed;
+  double x;
+  double y;
+  double prev_x;
+  double prev_y;
+  double rotation;
+  bool alive;
+  bool shield;
+  bool cloaked;
+  bool can_cloak;
+  bool disabled;
+  int exploding_ticks;
+};
+
+struct Asteroid {
+  double x, y;
+  int frame;
+  AABB aabb;
+};
+
+struct State {
+  int round;
+  int outcome; // 0=none, 1=team1, 2=team2, 3=draw
+  int cenario;
+  int n_asteroids;
+  Asteroid asteroids[12];
+  bool has_bh;
+  double bh_x, bh_y;
+  AABB bh_aabb;
+  double bh_dest_x[7];
+  double bh_dest_y[7];
+  Ship ships[7]; // 1..6
+};
+
+struct Move {
+  int ship_id;
+  double x, y;
+  double rotation;
+  int arma;
+  double tx, ty;
+  bool present;
+};
+
+inline AABB get_ship_nave_aabb(const Ship& ship) {
+  const int m = (ship.model >= 1 && ship.model <= 5) ? ship.model : 3;
+  const auto& ms = MODEL_SPECS[m];
+  const AABB local = {
+    std::min(ms.bounds.xmin, CENTRO_BOUNDS.xmin),
+    std::max(ms.bounds.xmax, CENTRO_BOUNDS.xmax),
+    std::min(ms.bounds.ymin, CENTRO_BOUNDS.ymin + ms.centro_ty),
+    std::max(ms.bounds.ymax, CENTRO_BOUNDS.ymax + ms.centro_ty),
+  };
+  return transform_rect_to_aabb(local, ship.x + NAVE_OFF_TX, ship.y + NAVE_OFF_TY, ship.rotation, 1.0);
+}
+
+inline AABB get_ship_centro_aabb(const Ship& ship) {
+  const int m = (ship.model >= 1 && ship.model <= 5) ? ship.model : 3;
+  const auto& ms = MODEL_SPECS[m];
+  const AABB local = {
+    CENTRO_BOUNDS.xmin,
+    CENTRO_BOUNDS.xmax,
+    CENTRO_BOUNDS.ymin + ms.centro_ty,
+    CENTRO_BOUNDS.ymax + ms.centro_ty,
+  };
+  return transform_rect_to_aabb(local, ship.x + NAVE_OFF_TX, ship.y + NAVE_OFF_TY, ship.rotation, 1.0);
+}
+
+inline void trigger_atualiza_energia(Ship& ship) {
+  if (!ship.alive) return;
+  const double pct = (ship.hp / ship.max_hp) * 100.0;
+  if (!(0.0 < pct) && ship.exploding_ticks == 0) {
+    ship.exploding_ticks = 1;
+  }
+}
+
+void resolve_turn(State& st, const Move moves[7]) {
+  double dx[7] = {0};
+  double dy[7] = {0};
+  int ord_arma[7] = {0};
+  double ord_tx[7] = {0};
+  double ord_ty[7] = {0};
+
+  struct Torpedo {
+    int shooter;
+    double x, y, rotation, scale, bola_y, dano;
+    bool active;
+  };
+  struct Granada {
+    int shooter;
+    double x, y, rotation, bola_y, vgranada, dano;
+    uint8_t hit_mask;
+    int exploding_frame;
+    bool active;
+  };
+  struct Laser {
+    int shooter;
+    double x, y, p2x, p2y, rotation, dano;
+    bool active;
+  };
+
+  Torpedo torps[18];
+  int n_torps = 0;
+  Granada grans[6];
+  int n_grans = 0;
+  Laser lasers[7];
+  for (int i = 1; i <= 6; ++i) lasers[i].active = false;
+
+  auto advance_ship_explosions = [&]() {
+    for (int i = 1; i <= TOTAL_SHIPS; ++i) {
+      Ship& s = st.ships[i];
+      if (!s.alive || s.exploding_ticks == 0) continue;
+      s.exploding_ticks += 1;
+      if (s.exploding_ticks >= 6) {
+        s.alive = false;
+        if (s.hp < 0.0) s.hp = 0.0;
+        lasers[i].active = false;
+      }
+    }
+  };
+
+  // Frame 2
+  for (int i = 1; i <= TOTAL_SHIPS; ++i) {
+    Ship& s = st.ships[i];
+    if (!s.alive) continue;
+    s.prev_x = s.x;
+    s.prev_y = s.y;
+    s.disabled = false;
+
+    const Move& m = moves[i];
+    if (!m.present) {
+      s.shield = false;
+      s.cloaked = false;
+      dx[i] = 0.0;
+      dy[i] = 0.0;
+      ord_arma[i] = W_NONE;
+      ord_tx[i] = s.x;
+      ord_ty[i] = s.y;
+      continue;
+    }
+    s.rotation = m.rotation;
+    s.cloaked = (m.arma == W_CLOAK && s.can_cloak);
+    s.can_cloak = !s.cloaked;
+    dx[i] = m.x - s.x;
+    dy[i] = m.y - s.y;
+    ord_arma[i] = m.arma;
+    ord_tx[i] = m.tx;
+    ord_ty[i] = m.ty;
+  }
+
+  // Frame 3: spawn projectiles & shield
+  for (int i = 1; i <= TOTAL_SHIPS; ++i) {
+    Ship& s = st.ships[i];
+    if (!s.alive) continue;
+    const int arma = ord_arma[i];
+    if (arma == W_TORPEDO) {
+      torps[n_torps++] = {i, s.x, s.y, flash_rotation_deg(ord_tx[i] - s.x, ord_ty[i] - s.y), 1.0, 0.0, DANOTORPEDO, true};
+    } else if (arma == W_GRENADE) {
+      const double dist = std::hypot(ord_tx[i] - s.x, ord_ty[i] - s.y);
+      grans[n_grans++] = {i, s.x, s.y, flash_rotation_deg(ord_tx[i] - s.x, ord_ty[i] - s.y), 0.0, dist / SIM_STEPS, DANOGRANADA, 0, 0, true};
+    } else if (arma == W_TRIPLE_TORPEDO) {
+      const double base_rot = flash_rotation_deg(ord_tx[i] - s.x, ord_ty[i] - s.y);
+      for (int j = 0; j < 3; ++j) {
+        torps[n_torps++] = {i, s.x, s.y, -30.0 + 30.0 * j + base_rot, TRIPLE_SCALE, 0.0, DANOTORPEDO / 3.0, true};
+      }
+    } else if (arma == W_SHIELD) {
+      s.shield = true;
+    }
+  }
+
+  auto step_granadas = [&]() {
+    for (int g = 0; g < n_grans; ++g) {
+      Granada& gran = grans[g];
+      if (!gran.active) continue;
+      gran.bola_y = quantize_twips(gran.bola_y + gran.vgranada);
+
+      AABB local_b = GRAN_FLIGHT_BOUNDS;
+      if (gran.exploding_frame >= 2) {
+        if (gran.exploding_frame >= 13) {
+          gran.active = false;
+          continue;
+        }
+        const int idx = std::min(10, gran.exploding_frame - 2);
+        const double sc = GRAN_EXP_SCALES[idx];
+        local_b = {
+          GRAN_EXP_BOUNDS.xmin * sc, GRAN_EXP_BOUNDS.xmax * sc,
+          GRAN_EXP_BOUNDS.ymin * sc, GRAN_EXP_BOUNDS.ymax * sc
+        };
+      }
+      const AABB shifted = {local_b.xmin, local_b.xmax, local_b.ymin + gran.bola_y, local_b.ymax + gran.bola_y};
+      const AABB gran_aabb = transform_rect_to_aabb(shifted, gran.x, gran.y, gran.rotation, 1.0);
+
+      for (int j = 1; j <= TOTAL_SHIPS; ++j) {
+        if (j == gran.shooter) continue;
+        Ship& target = st.ships[j];
+        if (!target.alive || (gran.hit_mask & (1u << j))) continue;
+        if (aabb_intersects(gran_aabb, get_ship_nave_aabb(target))) {
+          gran.hit_mask |= (1u << j);
+          if (gran.exploding_frame == 0) gran.exploding_frame = 2;
+          const double mult = target.shield ? 0.5 : 1.0;
+          target.hp -= gran.dano * mult;
+          trigger_atualiza_energia(target);
+        }
+      }
+      if (gran.exploding_frame >= 2) {
+        gran.exploding_frame += 1;
+        if (gran.exploding_frame >= 13) gran.active = false;
+      }
+    }
+  };
+
+  auto step_torpedoes = [&]() {
+    for (int t = 0; t < n_torps; ++t) {
+      Torpedo& torp = torps[t];
+      if (!torp.active) continue;
+      torp.bola_y = quantize_twips(torp.bola_y + VTORPEDO);
+      const AABB shifted = {
+        TORP_BOLA_BOUNDS.xmin, TORP_BOLA_BOUNDS.xmax,
+        TORP_BOLA_BOUNDS.ymin + torp.bola_y, TORP_BOLA_BOUNDS.ymax + torp.bola_y
+      };
+      const AABB torp_aabb = transform_rect_to_aabb(shifted, torp.x, torp.y, torp.rotation, torp.scale);
+
+      if (torp_aabb.xmin > ARENA_MAX_X + 250.0 || torp_aabb.xmax < ARENA_MIN_X - 250.0 ||
+          torp_aabb.ymin > ARENA_MAX_Y + 250.0 || torp_aabb.ymax < ARENA_MIN_Y - 250.0) {
+        torp.active = false;
+        continue;
+      }
+
+      bool hit = false;
+      for (int j = 1; j <= TOTAL_SHIPS; ++j) {
+        if (j == torp.shooter) continue;
+        Ship& target = st.ships[j];
+        if (!target.alive) continue;
+        if (aabb_intersects(torp_aabb, get_ship_nave_aabb(target))) {
+          const double mult = target.shield ? 0.5 : 1.0;
+          target.hp -= torp.dano * mult;
+          trigger_atualiza_energia(target);
+          torp.active = false;
+          hit = true;
+          break;
+        }
+      }
+      if (hit) continue;
+
+      if (st.cenario == 1 && st.n_asteroids > 1) {
+        for (int k = 1; k < st.n_asteroids; ++k) {
+          if (aabb_intersects(torp_aabb, st.asteroids[k].aabb)) {
+            torp.active = false;
+            break;
+          }
+        }
+      }
+    }
+  };
+
+  // Frames 4..52 (49 ticks)
+  for (int step = 1; step <= MOVEMENT_FRAMES; ++step) {
+    if (step == LASER_START_STEP) {
+      for (int i = 1; i <= TOTAL_SHIPS; ++i) {
+        const Ship& s = st.ships[i];
+        if (!s.alive || ord_arma[i] != W_LASER) continue;
+        lasers[i] = {i, s.x, s.y, ord_tx[i], ord_ty[i], flash_rotation_deg(ord_tx[i] - s.x, ord_ty[i] - s.y), DANOLASER, true};
+      }
+    }
+    if (step == LASER_END_STEP + 1) {
+      for (int i = 1; i <= TOTAL_SHIPS; ++i) lasers[i].active = false;
+    }
+
+    step_torpedoes();
+    step_granadas();
+
+    for (int i = 1; i <= TOTAL_SHIPS; ++i) {
+      if (!lasers[i].active) continue;
+      Laser& laser = lasers[i];
+      const Ship& shooter = st.ships[laser.shooter];
+      if (!shooter.alive) continue;
+      laser.x = shooter.x;
+      laser.y = shooter.y;
+      laser.rotation = flash_rotation_deg(laser.p2x - laser.x, laser.p2y - laser.y);
+
+      for (int j = 1; j <= TOTAL_SHIPS; ++j) {
+        if (j == laser.shooter) continue;
+        Ship& target = st.ships[j];
+        if (!target.alive) continue;
+        const AABB target_aabb = get_ship_nave_aabb(target);
+        for (int g = 0; g < 23; ++g) {
+          const double ty = LASER_GAMBI_TY[g];
+          const AABB shifted = {LASER_GAMBI_BOUNDS.xmin, LASER_GAMBI_BOUNDS.xmax, LASER_GAMBI_BOUNDS.ymin + ty, LASER_GAMBI_BOUNDS.ymax + ty};
+          if (aabb_intersects(transform_rect_to_aabb(shifted, laser.x, laser.y, laser.rotation, 1.0), target_aabb)) {
+            const double mult = target.shield ? 0.5 : 1.0;
+            target.hp -= laser.dano * mult;
+            trigger_atualiza_energia(target);
+            break;
+          }
+        }
+      }
+    }
+
+    for (int i = 1; i <= TOTAL_SHIPS; ++i) {
+      Ship& si = st.ships[i];
+      if (!si.alive) continue;
+      si.x = quantize_twips(si.x + dx[i] / SIM_STEPS);
+      si.y = quantize_twips(si.y + dy[i] / SIM_STEPS);
+
+      const AABB centro_i = get_ship_centro_aabb(si);
+
+      for (int j = 1; j <= TOTAL_SHIPS; ++j) {
+        if (i == j) continue;
+        Ship& sj = st.ships[j];
+        if (!sj.alive) continue;
+        if (aabb_intersects(centro_i, get_ship_nave_aabb(sj))) {
+          si.hp -= sj.max_hp / 100.0;
+          trigger_atualiza_energia(si);
+          sj.hp -= si.max_hp / 100.0;
+          trigger_atualiza_energia(sj);
+        }
+      }
+
+      if (st.cenario == 1 && st.n_asteroids > 1) {
+        for (int k = 1; k < st.n_asteroids; ++k) {
+          if (aabb_intersects(centro_i, st.asteroids[k].aabb)) {
+            si.hp -= DANOASTEROIDE;
+            trigger_atualiza_energia(si);
+          }
+        }
+      }
+
+      if (st.cenario == 2 && st.has_bh) {
+        if (aabb_intersects(centro_i, st.bh_aabb)) {
+          if (!std::isnan(st.bh_dest_x[i]) && !std::isnan(st.bh_dest_y[i])) {
+            si.x = st.bh_dest_x[i];
+            si.y = st.bh_dest_y[i];
+            dx[i] = 0.0;
+            dy[i] = 0.0;
+          }
+        }
+      }
+    }
+
+    advance_ship_explosions();
+  }
+
+  // Frame 52: end-of-turn
+  struct Burst { int shooter; double x, y, dano; int frame; };
+  Burst ads[6]; int n_ads = 0;
+  Burst emps[6]; int n_emps = 0;
+
+  for (int i = 1; i <= TOTAL_SHIPS; ++i) {
+    Ship& s = st.ships[i];
+    if (!s.alive) continue;
+    const int arma = ord_arma[i];
+    if (arma == W_SHIELD) {
+      s.shield = false;
+    } else if (arma == W_AUTODESTRUCT) {
+      ads[n_ads++] = {i, s.x, s.y, DANOAUTODESTRUCT, 2};
+      s.hp = 0.0;
+      s.alive = false;
+    } else if (arma == W_EMP) {
+      emps[n_emps++] = {i, s.x, s.y, 0.0, 2};
+    } else if (arma == W_GRENADE) {
+      for (int g = 0; g < n_grans; ++g) {
+        if (grans[g].shooter == i && grans[g].active && grans[g].exploding_frame == 0) {
+          grans[g].exploding_frame = 2;
+        }
+      }
+    }
+  }
+
+  // Frame 1 wrap collision
+  for (int i = 1; i <= TOTAL_SHIPS; ++i) {
+    Ship& si = st.ships[i];
+    if (!si.alive) continue;
+    const AABB centro_i = get_ship_centro_aabb(si);
+    for (int j = 1; j <= TOTAL_SHIPS; ++j) {
+      if (i == j) continue;
+      Ship& sj = st.ships[j];
+      if (!sj.alive) continue;
+      if (aabb_intersects(centro_i, get_ship_nave_aabb(sj))) {
+        const double desconto = sj.shield ? 0.5 : 1.0;
+        si.hp -= sj.max_hp * desconto;
+        trigger_atualiza_energia(si);
+        sj.hp -= si.max_hp * desconto;
+        trigger_atualiza_energia(sj);
+      }
+    }
+  }
+
+  // Post-turn ticks
+  for (int pt = 0; pt < POST_TURN_TICKS; ++pt) {
+    for (int e = 0; e < n_emps; ++e) {
+      if (emps[e].frame == 2) {
+        const AABB eb = {emps[e].x + EMP_BOUNDS.xmin, emps[e].x + EMP_BOUNDS.xmax,
+                         emps[e].y + EMP_BOUNDS.ymin, emps[e].y + EMP_BOUNDS.ymax};
+        for (int j = 1; j <= TOTAL_SHIPS; ++j) {
+          if (!st.ships[j].alive) continue;
+          if (aabb_intersects(eb, get_ship_nave_aabb(st.ships[j]))) {
+            st.ships[j].disabled = true;
+          }
+        }
+      }
+      emps[e].frame += 1;
+    }
+    for (int a = 0; a < n_ads; ++a) {
+      if (ads[a].frame == 6) {
+        const AABB ab = {ads[a].x + AUTODESTRUCT_BOUNDS.xmin, ads[a].x + AUTODESTRUCT_BOUNDS.xmax,
+                         ads[a].y + AUTODESTRUCT_BOUNDS.ymin, ads[a].y + AUTODESTRUCT_BOUNDS.ymax};
+        for (int j = 1; j <= TOTAL_SHIPS; ++j) {
+          if (!st.ships[j].alive) continue;
+          if (aabb_intersects(ab, get_ship_nave_aabb(st.ships[j]))) {
+            st.ships[j].hp -= ads[a].dano;
+            trigger_atualiza_energia(st.ships[j]);
+          }
+        }
+      }
+      ads[a].frame += 1;
+    }
+    step_torpedoes();
+    step_granadas();
+    advance_ship_explosions();
+  }
+
+  for (int i = 1; i <= TOTAL_SHIPS; ++i) {
+    Ship& s = st.ships[i];
+    if (s.alive && s.exploding_ticks > 0) {
+      s.alive = false;
+      if (s.hp < 0.0) s.hp = 0.0;
+    }
+  }
+
+  int mortas1 = 0, mortas2 = 0;
+  for (int i = 1; i <= 3; ++i) if (!st.ships[i].alive) mortas1++;
+  for (int i = 3; i <= 6; ++i) if (!st.ships[i].alive) mortas2++;
+
+  if (mortas1 >= 3 && mortas2 >= 3) st.outcome = 3;
+  else if (mortas1 >= 3) st.outcome = 2;
+  else if (mortas2 >= 3) st.outcome = 1;
+  else {
+    st.outcome = 0;
+    st.round += 1;
+  }
+}
+
+// --- Fast tactical evaluator + optional NNUE MLP forward pass ---
+
+struct EvalWeights {
+  double hp_own, hp_enemy, alive_bonus, low_hp_enemy_bonus;
+  double disabled_enemy_bonus, disabled_own_penalty, cloak_ready_bonus;
+  double center_control, aoe_spread_penalty, hazard_penalty;
+};
+
+struct NnueNet {
+  bool enabled = false;
+  int n_layers = 0;
+  int sizes[5] = {0};
+  const float* params = nullptr;
+  int total_params = 0;
+  double blend = 0.0;
+
+  double forward(const float* in) const {
+    float buf_a[128], buf_b[128];
+    const float* cur = in;
+    float* nxt = buf_a;
+    int offset = 0;
+    for (int l = 0; l < n_layers; ++l) {
+      const int fin = sizes[l];
+      const int fout = sizes[l + 1];
+      const float* w = params + offset;
+      offset += fin * fout;
+      const float* b = params + offset;
+      offset += fout;
+      for (int o = 0; o < fout; ++o) {
+        float sum = b[o];
+        const float* row = w + o * fin;
+        for (int i = 0; i < fin; ++i) sum += row[i] * cur[i];
+        nxt[o] = std::tanh(sum);
+      }
+      cur = nxt;
+      nxt = (nxt == buf_a) ? buf_b : buf_a;
+    }
+    return static_cast<double>(cur[0]);
+  }
+};
+
+void extract_features(const State& st, int team, float out[44]) {
+  std::memset(out, 0, sizeof(float) * 44);
+  const bool flip = (team == 2);
+  const double cx = ARENA_MIN_X + ARENA_WIDTH * 0.5;
+  const double cy = ARENA_MIN_Y + ARENA_HEIGHT * 0.5;
+  const double hw = ARENA_WIDTH * 0.5;
+  const double hh = ARENA_HEIGHT * 0.5;
+
+  const Ship* own[3]; int no = 0;
+  const Ship* opp[3]; int ne = 0;
+  for (int i = 1; i <= 6; ++i) {
+    if (st.ships[i].team == team) own[no++] = &st.ships[i];
+    else opp[ne++] = &st.ships[i];
+  }
+  auto cmp = [](const Ship* a, const Ship* b) {
+    return (a->alive ? a->hp : -1.0) > (b->alive ? b->hp : -1.0);
+  };
+  std::sort(own, own + no, cmp);
+  std::sort(opp, opp + ne, cmp);
+
+  int own_alive = 0, opp_alive = 0;
+  double own_hp = 0.0, opp_hp = 0.0;
+  for (int i = 0; i < no; ++i) if (own[i]->alive) { own_alive++; own_hp += std::max(0.0, own[i]->hp); }
+  for (int i = 0; i < ne; ++i) if (opp[i]->alive) { opp_alive++; opp_hp += std::max(0.0, opp[i]->hp); }
+
+  out[0] = static_cast<float>(own_alive / 3.0);
+  out[1] = static_cast<float>(opp_alive / 3.0);
+  out[2] = static_cast<float>(own_hp / 3600.0);
+  out[3] = static_cast<float>(opp_hp / 3600.0);
+  out[4] = static_cast<float>((own_hp - opp_hp) / 3600.0);
+  out[5] = static_cast<float>(std::min(1.0, st.round / 30.0));
+  out[6] = (st.cenario == 1) ? 1.0f : 0.0f;
+  out[7] = (st.cenario == 2) ? 1.0f : 0.0f;
+
+  auto write_ship = [&](int off, const Ship* s, bool is_enemy) {
+    if (!s || !s->alive) return;
+    const double sx = (is_enemy && s->cloaked) ? s->prev_x : s->x;
+    const double sy = (is_enemy && s->cloaked) ? s->prev_y : s->y;
+    double nx = (sx - cx) / hw;
+    double ny = (sy - cy) / hh;
+    if (flip) { nx = -nx; ny = -ny; }
+    out[off] = 1.0f;
+    out[off + 1] = static_cast<float>(std::max(0.0, s->hp) / std::max(1.0, s->max_hp));
+    out[off + 2] = static_cast<float>(nx);
+    out[off + 3] = static_cast<float>(ny);
+    out[off + 4] = s->disabled ? 1.0f : 0.0f;
+    out[off + 5] = is_enemy ? (s->cloaked ? 1.0f : 0.0f) : (s->can_cloak ? 1.0f : 0.0f);
+  };
+  for (int i = 0; i < 3; ++i) {
+    write_ship(8 + i * 6, i < no ? own[i] : nullptr, false);
+    write_ship(26 + i * 6, i < ne ? opp[i] : nullptr, true);
+  }
+}
+
+double evaluate_state_cpp(const State& st, int team, const EvalWeights& w, const NnueNet& nn) {
+  if (st.outcome == 1) return (team == 1) ? 10000.0 : -10000.0;
+  if (st.outcome == 2) return (team == 2) ? 10000.0 : -10000.0;
+  if (st.outcome == 3) return 0.0;
+
+  double score = 0.0;
+  const double cx = ARENA_MIN_X + ARENA_WIDTH * 0.5;
+  const double cy = ARENA_MIN_Y + ARENA_HEIGHT * 0.5;
+
+  int own_ids[3], n_own = 0;
+  for (int i = 1; i <= 6; ++i) {
+    const Ship& s = st.ships[i];
+    if (!s.alive) continue;
+    if (s.team == team) {
+      own_ids[n_own++] = i;
+      score += s.hp * w.hp_own + w.alive_bonus;
+      if (s.disabled) score -= w.disabled_own_penalty;
+      if (s.can_cloak && (s.arma1 == W_CLOAK || s.arma2 == W_CLOAK)) score += w.cloak_ready_bonus;
+      score -= std::hypot(s.x - cx, s.y - cy) * w.center_control;
+      if (st.cenario == 1 && st.n_asteroids > 1) {
+        for (int k = 1; k < st.n_asteroids; ++k) {
+          const double ax = (st.asteroids[k].aabb.xmin + st.asteroids[k].aabb.xmax) * 0.5;
+          const double ay = (st.asteroids[k].aabb.ymin + st.asteroids[k].aabb.ymax) * 0.5;
+          const double d = std::hypot(s.x - ax, s.y - ay);
+          if (d < 55.0) score -= (55.0 - d) * w.hazard_penalty;
+        }
+      }
+      if (st.cenario == 2 && st.has_bh) {
+        const double bx = (st.bh_aabb.xmin + st.bh_aabb.xmax) * 0.5;
+        const double by = (st.bh_aabb.ymin + st.bh_aabb.ymax) * 0.5;
+        const double d = std::hypot(s.x - bx, s.y - by);
+        if (d < 65.0) score -= (65.0 - d) * w.hazard_penalty;
+      }
+    } else {
+      score -= s.hp * w.hp_enemy + w.alive_bonus;
+      if (s.hp <= s.max_hp * 0.35) score += w.low_hp_enemy_bonus;
+      if (s.disabled) score += w.disabled_enemy_bonus;
+    }
+  }
+
+  for (int i = 0; i < n_own; ++i) {
+    for (int j = i + 1; j < n_own; ++j) {
+      const double d = std::hypot(st.ships[own_ids[i]].x - st.ships[own_ids[j]].x,
+                                  st.ships[own_ids[i]].y - st.ships[own_ids[j]].y);
+      if (d < 68.0) score -= (68.0 - d) * w.aoe_spread_penalty;
+    }
+  }
+
+  if (nn.enabled && nn.blend > 0.0) {
+    float feat[44];
+    extract_features(st, team, feat);
+    const double nn_val = nn.forward(feat) * 1600.0;
+    return (1.0 - nn.blend) * score + nn.blend * nn_val;
+  }
+  return score;
+}
+
+// --- Mulberry32 + Gaussian RNG ---
+struct Rng {
+  uint32_t a;
+  explicit Rng(uint32_t seed) : a(seed ? seed : 1u) {}
+  double next() {
+    a += 0x6D2B79F5u;
+    uint32_t t = (a ^ (a >> 15)) * (1u | a);
+    t = (t + ((t ^ (t >> 7)) * (61u | t))) ^ t;
+    return static_cast<double>(t ^ (t >> 14)) / 4294967296.0;
+  }
+  double gauss() {
+    const double u1 = std::max(1e-9, next());
+    const double u2 = next();
+    return std::sqrt(-2.0 * std::log(u1)) * std::cos(2.0 * PI * u2);
+  }
+};
+
+struct TeamPlan {
+  Move m[3]; // 3 slots for team (team 1 -> ids 1..3, team 2 -> ids 4..6)
+};
+
+void sanitize_team_plan(const State& st, int team, TeamPlan& plan) {
+  const int base_id = (team == 1) ? 1 : 4;
+  for (int k = 0; k < 3; ++k) {
+    const int sid = base_id + k;
+    const Ship& s = st.ships[sid];
+    Move& mv = plan.m[k];
+    mv.ship_id = sid;
+    if (!s.alive) {
+      mv.present = false;
+      continue;
+    }
+    mv.present = true;
+    if (s.disabled) {
+      mv.x = std::round(s.x);
+      mv.y = std::round(s.y);
+      mv.rotation = std::round(s.rotation);
+      mv.arma = W_NONE;
+      mv.tx = mv.x;
+      mv.ty = mv.y;
+      continue;
+    }
+    double nx = std::clamp(mv.x, ARENA_MIN_X, ARENA_MAX_X);
+    double ny = std::clamp(mv.y, ARENA_MIN_Y, ARENA_MAX_Y);
+    const double d = std::hypot(nx - s.x, ny - s.y);
+    if (d > s.speed && d > 1e-6) {
+      const double r = s.speed / d;
+      nx = std::clamp(s.x + (nx - s.x) * r, ARENA_MIN_X, ARENA_MAX_X);
+      ny = std::clamp(s.y + (ny - s.y) * r, ARENA_MIN_Y, ARENA_MAX_Y);
+    }
+    mv.x = std::round(nx);
+    mv.y = std::round(ny);
+    mv.tx = std::round(std::clamp(mv.tx, ARENA_MIN_X, ARENA_MAX_X));
+    mv.ty = std::round(std::clamp(mv.ty, ARENA_MIN_Y, ARENA_MAX_Y));
+    if (mv.arma != s.arma1 && mv.arma != s.arma2) mv.arma = W_NONE;
+    if (mv.arma == W_CLOAK && !s.can_cloak) mv.arma = W_NONE;
+    mv.rotation = std::round(flash_rotation_deg(mv.tx - mv.x, mv.ty - mv.y));
+  }
+}
+
+TeamPlan mutate_plan(const State& st, int team, const TeamPlan& base, double sigma_pos, double sigma_aim, Rng& rng) {
+  TeamPlan out = base;
+  const int base_id = (team == 1) ? 1 : 4;
+  for (int k = 0; k < 3; ++k) {
+    const Ship& s = st.ships[base_id + k];
+    if (!s.alive || s.disabled) continue;
+    out.m[k].x += rng.gauss() * sigma_pos;
+    out.m[k].y += rng.gauss() * sigma_pos;
+    out.m[k].tx += rng.gauss() * sigma_aim;
+    out.m[k].ty += rng.gauss() * sigma_aim;
+    if (rng.next() < 0.20) {
+      int opts[2], n_opts = 0;
+      if (s.arma1 > 0 && (s.arma1 != W_CLOAK || s.can_cloak)) opts[n_opts++] = s.arma1;
+      if (s.arma2 > 0 && (s.arma2 != W_CLOAK || s.can_cloak)) opts[n_opts++] = s.arma2;
+      if (n_opts > 0) out.m[k].arma = opts[static_cast<int>(rng.next() * n_opts) % n_opts];
+    }
+  }
+  sanitize_team_plan(st, team, out);
+  return out;
+}
+
+TeamPlan crossover_plan(const TeamPlan& a, const TeamPlan& b, Rng& rng) {
+  TeamPlan out;
+  for (int k = 0; k < 3; ++k) out.m[k] = (rng.next() < 0.5) ? a.m[k] : b.m[k];
+  return out;
+}
+
+// --- Buffer deserialization helpers ---
+// State buffer layout (Float64Array):
+// [0]=round, [1]=outcome, [2]=cenario, [3]=n_asteroids, [4]=has_bh, [5]=bh_x, [6]=bh_y
+// [7..18] = bh_dest_x[1..6], bh_dest_y[1..6] (12 doubles)
+// [19..120] = 6 ships * 17 doubles:
+//   id, team, model, arma1, arma2, hp, max_hp, speed, x, y, prev_x, prev_y, rotation, alive, shield, cloaked, can_cloak, disabled? -> 18 doubles!
+// Let's use 18 doubles per ship: [19..126] (6 * 18 = 108)
+// [127..162] = up to 12 asteroids * 3 doubles (x, y, frame) -> total 163 doubles!
+
+static constexpr int STATE_DOUBLES = 163;
+static constexpr int MOVE_DOUBLES = 7; // ship_id, x, y, rotation, arma, tx, ty
+
+State unpack_state(const double* buf) {
+  State st{};
+  st.round = static_cast<int>(buf[0]);
+  st.outcome = static_cast<int>(buf[1]);
+  st.cenario = static_cast<int>(buf[2]);
+  st.n_asteroids = std::min(12, std::max(0, static_cast<int>(buf[3])));
+  st.has_bh = (buf[4] > 0.5);
+  st.bh_x = buf[5];
+  st.bh_y = buf[6];
+  st.bh_aabb = {st.bh_x + BH_BOUNDS.xmin, st.bh_x + BH_BOUNDS.xmax, st.bh_y + BH_BOUNDS.ymin, st.bh_y + BH_BOUNDS.ymax};
+  for (int i = 1; i <= 6; ++i) {
+    st.bh_dest_x[i] = buf[7 + (i - 1) * 2];
+    st.bh_dest_y[i] = buf[8 + (i - 1) * 2];
+  }
+  for (int i = 1; i <= 6; ++i) {
+    const double* p = buf + 19 + (i - 1) * 18;
+    Ship& s = st.ships[i];
+    s.id = static_cast<int>(p[0]);
+    s.team = static_cast<int>(p[1]);
+    s.model = static_cast<int>(p[2]);
+    s.arma1 = static_cast<int>(p[3]);
+    s.arma2 = static_cast<int>(p[4]);
+    s.hp = p[5];
+    s.max_hp = p[6];
+    s.speed = p[7];
+    s.x = p[8];
+    s.y = p[9];
+    s.prev_x = p[10];
+    s.prev_y = p[11];
+    s.rotation = p[12];
+    s.alive = (p[13] > 0.5);
+    s.shield = (p[14] > 0.5);
+    s.cloaked = (p[15] > 0.5);
+    s.can_cloak = (p[16] > 0.5);
+    s.disabled = (p[17] > 0.5);
+    s.exploding_ticks = 0;
+  }
+  for (int k = 0; k < st.n_asteroids; ++k) {
+    const double* p = buf + 127 + k * 3;
+    const double ax = p[0], ay = p[1];
+    const int fr = std::clamp(static_cast<int>(p[2]), 1, 5);
+    const auto& af = AST_FRAMES[fr];
+    st.asteroids[k] = {
+      ax, ay, fr,
+      {ax + af.tx, ax + af.tx + 95.5 * af.sx, ay + af.ty, ay + af.ty + 71.6 * af.sy}
+    };
+  }
+  return st;
+}
+
+void pack_state(const State& st, double* buf) {
+  buf[0] = st.round;
+  buf[1] = st.outcome;
+  buf[2] = st.cenario;
+  buf[3] = st.n_asteroids;
+  buf[4] = st.has_bh ? 1.0 : 0.0;
+  buf[5] = st.bh_x;
+  buf[6] = st.bh_y;
+  for (int i = 1; i <= 6; ++i) {
+    double* p = buf + 19 + (i - 1) * 18;
+    const Ship& s = st.ships[i];
+    p[0] = s.id; p[1] = s.team; p[2] = s.model; p[3] = s.arma1; p[4] = s.arma2;
+    p[5] = s.hp; p[6] = s.max_hp; p[7] = s.speed;
+    p[8] = s.x; p[9] = s.y; p[10] = s.prev_x; p[11] = s.prev_y; p[12] = s.rotation;
+    p[13] = s.alive ? 1.0 : 0.0;
+    p[14] = s.shield ? 1.0 : 0.0;
+    p[15] = s.cloaked ? 1.0 : 0.0;
+    p[16] = s.can_cloak ? 1.0 : 0.0;
+    p[17] = s.disabled ? 1.0 : 0.0;
+  }
+}
+
+TeamPlan unpack_team_plan(const double* buf, int team) {
+  TeamPlan tp{};
+  const int base_id = (team == 1) ? 1 : 4;
+  for (int k = 0; k < 3; ++k) {
+    const double* p = buf + k * MOVE_DOUBLES;
+    const int sid = static_cast<int>(p[0]);
+    tp.m[k] = {sid > 0 ? sid : (base_id + k), p[1], p[2], p[3], static_cast<int>(p[4]), p[5], p[6], sid > 0};
+  }
+  return tp;
+}
+
+void pack_team_plan(const TeamPlan& tp, double* buf) {
+  for (int k = 0; k < 3; ++k) {
+    double* p = buf + k * MOVE_DOUBLES;
+    p[0] = tp.m[k].present ? tp.m[k].ship_id : 0.0;
+    p[1] = tp.m[k].x;
+    p[2] = tp.m[k].y;
+    p[3] = tp.m[k].rotation;
+    p[4] = tp.m[k].arma;
+    p[5] = tp.m[k].tx;
+    p[6] = tp.m[k].ty;
+  }
+}
+
+inline void combine_moves(const TeamPlan& t1, const TeamPlan& t2, Move out[7]) {
+  for (int i = 0; i <= 6; ++i) out[i].present = false;
+  for (int k = 0; k < 3; ++k) {
+    if (t1.m[k].present && t1.m[k].ship_id >= 1 && t1.m[k].ship_id <= 6) out[t1.m[k].ship_id] = t1.m[k];
+    if (t2.m[k].present && t2.m[k].ship_id >= 1 && t2.m[k].ship_id <= 6) out[t2.m[k].ship_id] = t2.m[k];
+  }
+}
+
+} // namespace thor
+
+// ---------------- N-API Bindings ----------------
+
+static bool get_f64_ptr(napi_env env, napi_value val, double** ptr, size_t* len) {
+  napi_typedarray_type type;
+  napi_value ab;
+  size_t offset;
+  void* data = nullptr;
+  if (napi_get_typedarray_info(env, val, &type, len, &data, &ab, &offset) != napi_ok) return false;
+  if (type != napi_float64_array) return false;
+  *ptr = static_cast<double*>(data);
+  return true;
+}
+
+static bool get_f32_ptr(napi_env env, napi_value val, float** ptr, size_t* len) {
+  napi_typedarray_type type;
+  napi_value ab;
+  size_t offset;
+  void* data = nullptr;
+  if (napi_get_typedarray_info(env, val, &type, len, &data, &ab, &offset) != napi_ok) return false;
+  if (type != napi_float32_array) return false;
+  *ptr = static_cast<float*>(data);
+  return true;
+}
+
+static bool get_i32_ptr(napi_env env, napi_value val, int32_t** ptr, size_t* len) {
+  napi_typedarray_type type;
+  napi_value ab;
+  size_t offset;
+  void* data = nullptr;
+  if (napi_get_typedarray_info(env, val, &type, len, &data, &ab, &offset) != napi_ok) return false;
+  if (type != napi_int32_array) return false;
+  *ptr = static_cast<int32_t*>(data);
+  return true;
+}
+
+// simulateTurn(stateF64, moves1F64, moves2F64) -> mutates stateF64 in place
+static napi_value napi_simulate_turn(napi_env env, napi_callback_info info) {
+  size_t argc = 3;
+  napi_value args[3];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  double *st_ptr, *m1_ptr, *m2_ptr;
+  size_t st_len, m1_len, m2_len;
+  if (argc < 3 || !get_f64_ptr(env, args[0], &st_ptr, &st_len) ||
+      !get_f64_ptr(env, args[1], &m1_ptr, &m1_len) ||
+      !get_f64_ptr(env, args[2], &m2_ptr, &m2_len) ||
+      st_len < thor::STATE_DOUBLES) {
+    napi_throw_type_error(env, nullptr, "Invalid typed array arguments to simulateTurn");
+    return nullptr;
+  }
+
+  thor::State st = thor::unpack_state(st_ptr);
+  thor::TeamPlan t1 = thor::unpack_team_plan(m1_ptr, 1);
+  thor::TeamPlan t2 = thor::unpack_team_plan(m2_ptr, 2);
+  thor::Move combined[7];
+  thor::combine_moves(t1, t2, combined);
+  thor::resolve_turn(st, combined);
+  thor::pack_state(st, st_ptr);
+  return args[0];
+}
+
+// runDoubleOracle(stateF64, seedsMyF64, seedsOppF64, weightsF64, nnSizesI32, nnParamsF32, nnBlend, team, budgetMs, seed, popSize, topK)
+// Returns { plans: Float64Array(topK*21), matrix: Float64Array(topK*topM), topK, topM, evals }
+static napi_value napi_run_double_oracle(napi_env env, napi_callback_info info) {
+  size_t argc = 12;
+  napi_value args[12];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  double *st_ptr, *my_ptr, *opp_ptr, *w_ptr;
+  size_t st_len, my_len, opp_len, w_len;
+  int32_t* nn_sizes_ptr = nullptr; size_t nn_sizes_len = 0;
+  float* nn_params_ptr = nullptr; size_t nn_params_len = 0;
+
+  if (argc < 12 || !get_f64_ptr(env, args[0], &st_ptr, &st_len) ||
+      !get_f64_ptr(env, args[1], &my_ptr, &my_len) ||
+      !get_f64_ptr(env, args[2], &opp_ptr, &opp_len) ||
+      !get_f64_ptr(env, args[3], &w_ptr, &w_len)) {
+    napi_throw_type_error(env, nullptr, "Invalid buffers in runDoubleOracle");
+    return nullptr;
+  }
+
+  thor::NnueNet nn{};
+  double nn_blend = 0.0;
+  napi_get_value_double(env, args[6], &nn_blend);
+  if (nn_blend > 0.0 && get_i32_ptr(env, args[4], &nn_sizes_ptr, &nn_sizes_len) &&
+      get_f32_ptr(env, args[5], &nn_params_ptr, &nn_params_len) && nn_sizes_len >= 2) {
+    nn.enabled = true;
+    nn.n_layers = static_cast<int>(nn_sizes_len) - 1;
+    for (size_t i = 0; i < nn_sizes_len && i < 5; ++i) nn.sizes[i] = nn_sizes_ptr[i];
+    nn.params = nn_params_ptr;
+    nn.total_params = static_cast<int>(nn_params_len);
+    nn.blend = nn_blend;
+  }
+
+  int32_t team = 1, seed = 1, pop_size = 16, top_k = 6;
+  double budget_ms = 50.0;
+  napi_get_value_int32(env, args[7], &team);
+  napi_get_value_double(env, args[8], &budget_ms);
+  napi_get_value_int32(env, args[9], &seed);
+  napi_get_value_int32(env, args[10], &pop_size);
+  napi_get_value_int32(env, args[11], &top_k);
+
+  const int enemy_team = (team == 1) ? 2 : 1;
+  const thor::State base_st = thor::unpack_state(st_ptr);
+  const thor::EvalWeights w = {
+    w_ptr[0], w_ptr[1], w_ptr[2], w_ptr[3], w_ptr[4],
+    w_ptr[5], w_ptr[6], w_ptr[7], w_ptr[8], w_ptr[9]
+  };
+
+  const int n_my_seeds = static_cast<int>(my_len / (3 * thor::MOVE_DOUBLES));
+  const int n_opp_seeds = static_cast<int>(opp_len / (3 * thor::MOVE_DOUBLES));
+
+  std::vector<thor::TeamPlan> my_seeds, opp_pool;
+  for (int i = 0; i < n_my_seeds; ++i) {
+    auto p = thor::unpack_team_plan(my_ptr + i * 21, team);
+    thor::sanitize_team_plan(base_st, team, p);
+    my_seeds.push_back(p);
+  }
+  for (int i = 0; i < n_opp_seeds; ++i) {
+    auto p = thor::unpack_team_plan(opp_ptr + i * 21, enemy_team);
+    thor::sanitize_team_plan(base_st, enemy_team, p);
+    opp_pool.push_back(p);
+  }
+
+  thor::Rng rng(static_cast<uint32_t>(seed));
+  const auto t0 = std::chrono::steady_clock::now();
+  const double deadline_ms = std::max(8.0, budget_ms * 0.85);
+  auto elapsed_ms = [&]() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  };
+
+  int evals = 0;
+  auto sim_score = [&](const thor::TeamPlan& my_p, const thor::TeamPlan& opp_p) {
+    thor::State sim = base_st;
+    thor::Move combined[7];
+    if (team == 1) thor::combine_moves(my_p, opp_p, combined);
+    else thor::combine_moves(opp_p, my_p, combined);
+    thor::resolve_turn(sim, combined);
+    evals += 1;
+    return thor::evaluate_state_cpp(sim, team, w, nn);
+  };
+
+  struct ScoredPlan {
+    thor::TeamPlan plan;
+    double fitness;
+  };
+
+  // Phase 1: Evolve our population against initial opponent pool
+  std::vector<ScoredPlan> pop;
+  pop.reserve(pop_size);
+  auto eval_my = [&](const thor::TeamPlan& p) {
+    double mn = 1e18, sm = 0.0;
+    for (const auto& op : opp_pool) {
+      const double v = sim_score(p, op);
+      if (v < mn) mn = v;
+      sm += v;
+    }
+    return 0.65 * mn + 0.35 * (sm / std::max<size_t>(1, opp_pool.size()));
+  };
+
+  for (int i = 0; i < pop_size; ++i) {
+    if (i >= 3 && elapsed_ms() > deadline_ms * 0.65) break;
+    thor::TeamPlan p = (i < n_my_seeds)
+      ? my_seeds[i]
+      : thor::mutate_plan(base_st, team, my_seeds[i % n_my_seeds], 52.0, 32.0, rng);
+    pop.push_back({p, eval_my(p)});
+  }
+  std::sort(pop.begin(), pop.end(), [](const ScoredPlan& a, const ScoredPlan& b) { return a.fitness > b.fitness; });
+
+  // Alternating Double Oracle waves: evolve our plans, then evolve best counter-response for opponent!
+  for (int wave = 0; wave < 3 && elapsed_ms() < deadline_ms * 0.78; ++wave) {
+    // 2a: Evolve our plans for 3 generations
+    for (int gen = 0; gen < 3 && elapsed_ms() < deadline_ms * 0.75; ++gen) {
+      const double sp = std::max(10.0, 48.0 * std::pow(0.78, wave * 3 + gen));
+      const double sa = std::max(6.0, 30.0 * std::pow(0.78, wave * 3 + gen));
+      const int elite = std::max(2, static_cast<int>(pop.size()) / 3);
+      std::vector<ScoredPlan> next_pop(pop.begin(), pop.begin() + elite);
+      while (static_cast<int>(next_pop.size()) < pop_size && elapsed_ms() < deadline_ms * 0.75) {
+        const auto& p1 = pop[static_cast<int>(rng.next() * elite) % elite].plan;
+        const int r2_max = std::min<int>(pop.size(), elite + 4);
+        const auto& p2 = pop[static_cast<int>(rng.next() * r2_max) % r2_max].plan;
+        auto child = thor::mutate_plan(base_st, team, thor::crossover_plan(p1, p2, rng), sp, sa, rng);
+        next_pop.push_back({child, eval_my(child)});
+      }
+      pop = std::move(next_pop);
+      std::sort(pop.begin(), pop.end(), [](const ScoredPlan& a, const ScoredPlan& b) { return a.fitness > b.fitness; });
+    }
+
+    // 2b: Double Oracle opponent counter-search (find continuous counter-plan that minimizes our top-3 plans!)
+    if (wave < 2 && elapsed_ms() < deadline_ms * 0.78 && opp_pool.size() < 7) {
+      const int check_n = std::min<int>(3, pop.size());
+      thor::TeamPlan best_counter = opp_pool[0];
+      double best_counter_val = 1e18;
+      for (int c = 0; c < 8 && elapsed_ms() < deadline_ms * 0.80; ++c) {
+        const auto& base_op = opp_pool[c % opp_pool.size()];
+        auto cand_op = thor::mutate_plan(base_st, enemy_team, base_op, 42.0, 26.0, rng);
+        double avg_v = 0.0;
+        for (int k = 0; k < check_n; ++k) avg_v += sim_score(pop[k].plan, cand_op);
+        avg_v /= check_n;
+        if (avg_v < best_counter_val) {
+          best_counter_val = avg_v;
+          best_counter = cand_op;
+        }
+      }
+      opp_pool.push_back(best_counter);
+      // Re-score top elites against expanded opponent pool
+      for (auto& item : pop) item.fitness = eval_my(item.plan);
+      std::sort(pop.begin(), pop.end(), [](const ScoredPlan& a, const ScoredPlan& b) { return a.fitness > b.fitness; });
+    }
+  }
+
+  // Build final exact payoff matrix of topK x topM
+  const int final_k = std::min<int>(top_k, pop.size());
+  const int final_m = static_cast<int>(opp_pool.size());
+
+  napi_value out_obj;
+  napi_create_object(env, &out_obj);
+
+  napi_value plans_ab, plans_ta;
+  void* plans_data = nullptr;
+  napi_create_arraybuffer(env, final_k * 21 * sizeof(double), &plans_data, &plans_ab);
+  napi_create_typedarray(env, napi_float64_array, final_k * 21, plans_ab, 0, &plans_ta);
+  double* plans_out = static_cast<double*>(plans_data);
+
+  napi_value mat_ab, mat_ta;
+  void* mat_data = nullptr;
+  napi_create_arraybuffer(env, final_k * final_m * sizeof(double), &mat_data, &mat_ab);
+  napi_create_typedarray(env, napi_float64_array, final_k * final_m, mat_ab, 0, &mat_ta);
+  double* mat_out = static_cast<double*>(mat_data);
+
+  for (int i = 0; i < final_k; ++i) {
+    thor::pack_team_plan(pop[i].plan, plans_out + i * 21);
+    for (int j = 0; j < final_m; ++j) {
+      mat_out[i * final_m + j] = sim_score(pop[i].plan, opp_pool[j]);
+    }
+  }
+
+  napi_value v_k, v_m, v_evals;
+  napi_create_int32(env, final_k, &v_k);
+  napi_create_int32(env, final_m, &v_m);
+  napi_create_int32(env, evals, &v_evals);
+
+  napi_set_named_property(env, out_obj, "plans", plans_ta);
+  napi_set_named_property(env, out_obj, "matrix", mat_ta);
+  napi_set_named_property(env, out_obj, "topK", v_k);
+  napi_set_named_property(env, out_obj, "topM", v_m);
+  napi_set_named_property(env, out_obj, "evals", v_evals);
+  return out_obj;
+}
+
+// evalMatrix(stateF64, myPlansF64, oppPlansF64, weightsF64, team) -> Float64Array(K * M)
+static napi_value napi_eval_matrix(napi_env env, napi_callback_info info) {
+  size_t argc = 5;
+  napi_value args[5];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  double *st_ptr, *my_ptr, *opp_ptr, *w_ptr;
+  size_t st_len, my_len, opp_len, w_len;
+  if (argc < 5 || !get_f64_ptr(env, args[0], &st_ptr, &st_len) ||
+      !get_f64_ptr(env, args[1], &my_ptr, &my_len) ||
+      !get_f64_ptr(env, args[2], &opp_ptr, &opp_len) ||
+      !get_f64_ptr(env, args[3], &w_ptr, &w_len)) {
+    napi_throw_type_error(env, nullptr, "Invalid buffers in evalMatrix");
+    return nullptr;
+  }
+
+  int32_t team = 1;
+  napi_get_value_int32(env, args[4], &team);
+  const int enemy_team = (team == 1) ? 2 : 1;
+  const thor::State base_st = thor::unpack_state(st_ptr);
+  const thor::EvalWeights w = {
+    w_ptr[0], w_ptr[1], w_ptr[2], w_ptr[3], w_ptr[4],
+    w_ptr[5], w_ptr[6], w_ptr[7], w_ptr[8], w_ptr[9]
+  };
+  const thor::NnueNet nn{};
+
+  const int K = static_cast<int>(my_len / 21);
+  const int M = static_cast<int>(opp_len / 21);
+  std::vector<thor::TeamPlan> my_plans(K), opp_plans(M);
+  for (int i = 0; i < K; ++i) {
+    my_plans[i] = thor::unpack_team_plan(my_ptr + i * 21, team);
+    thor::sanitize_team_plan(base_st, team, my_plans[i]);
+  }
+  for (int j = 0; j < M; ++j) {
+    opp_plans[j] = thor::unpack_team_plan(opp_ptr + j * 21, enemy_team);
+    thor::sanitize_team_plan(base_st, enemy_team, opp_plans[j]);
+  }
+
+  napi_value mat_ab, mat_ta;
+  void* mat_data = nullptr;
+  napi_create_arraybuffer(env, K * M * sizeof(double), &mat_data, &mat_ab);
+  napi_create_typedarray(env, napi_float64_array, K * M, mat_ab, 0, &mat_ta);
+  double* out = static_cast<double*>(mat_data);
+
+  for (int i = 0; i < K; ++i) {
+    for (int j = 0; j < M; ++j) {
+      thor::State sim = base_st;
+      thor::Move combined[7];
+      if (team == 1) thor::combine_moves(my_plans[i], opp_plans[j], combined);
+      else thor::combine_moves(opp_plans[j], my_plans[i], combined);
+      thor::resolve_turn(sim, combined);
+      out[i * M + j] = thor::evaluate_state_cpp(sim, team, w, nn);
+    }
+  }
+  return mat_ta;
+}
+
+// runSmMcts(stateF64, myPlansF64, oppPlansF64, weightsF64, team, budgetMs, seed, maxDepth, cExplore)
+// Multi-turn DUCT SM-MCTS inside C++ (returns { bestIndex, visits, sims })
+static napi_value napi_run_sm_mcts(napi_env env, napi_callback_info info) {
+  size_t argc = 9;
+  napi_value args[9];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  double *st_ptr, *my_ptr, *opp_ptr, *w_ptr;
+  size_t st_len, my_len, opp_len, w_len;
+  if (argc < 9 || !get_f64_ptr(env, args[0], &st_ptr, &st_len) ||
+      !get_f64_ptr(env, args[1], &my_ptr, &my_len) ||
+      !get_f64_ptr(env, args[2], &opp_ptr, &opp_len) ||
+      !get_f64_ptr(env, args[3], &w_ptr, &w_len)) {
+    napi_throw_type_error(env, nullptr, "Invalid buffers in runSmMcts");
+    return nullptr;
+  }
+
+  int32_t team = 1, seed = 1, max_depth = 3;
+  double budget_ms = 50.0, c_explore = 0.85;
+  napi_get_value_int32(env, args[4], &team);
+  napi_get_value_double(env, args[5], &budget_ms);
+  napi_get_value_int32(env, args[6], &seed);
+  napi_get_value_int32(env, args[7], &max_depth);
+  napi_get_value_double(env, args[8], &c_explore);
+
+  const int enemy_team = (team == 1) ? 2 : 1;
+  const thor::State root_st = thor::unpack_state(st_ptr);
+  const thor::EvalWeights w = {
+    w_ptr[0], w_ptr[1], w_ptr[2], w_ptr[3], w_ptr[4],
+    w_ptr[5], w_ptr[6], w_ptr[7], w_ptr[8], w_ptr[9]
+  };
+  const thor::NnueNet nn{};
+
+  const int K = static_cast<int>(my_len / 21);
+  const int M = static_cast<int>(opp_len / 21);
+  std::vector<thor::TeamPlan> my_root(K), opp_root(M);
+  for (int i = 0; i < K; ++i) {
+    my_root[i] = thor::unpack_team_plan(my_ptr + i * 21, team);
+    thor::sanitize_team_plan(root_st, team, my_root[i]);
+  }
+  for (int j = 0; j < M; ++j) {
+    opp_root[j] = thor::unpack_team_plan(opp_ptr + j * 21, enemy_team);
+    thor::sanitize_team_plan(root_st, enemy_team, opp_root[j]);
+  }
+
+  thor::Rng rng(static_cast<uint32_t>(seed));
+  const auto t0 = std::chrono::steady_clock::now();
+  const double deadline_ms = std::max(8.0, budget_ms * 0.85);
+  auto elapsed_ms = [&]() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  };
+
+  // Root DUCT stats + 2-ply rollout with mutated continuations
+  std::vector<int> my_visits(K, 0), opp_visits(M, 0);
+  std::vector<double> my_sum(K, 0.0), opp_sum(M, 0.0);
+  int total_visits = 0;
+  int sims = 0;
+
+  auto select_ucb = [&](const std::vector<int>& vis, const std::vector<double>& sm) {
+    const int n = static_cast<int>(vis.size());
+    for (int i = 0; i < n; ++i) if (vis[i] == 0) return i;
+    const double log_n = std::log(total_visits + 1.0);
+    int best = 0;
+    double best_v = -1e18;
+    for (int i = 0; i < n; ++i) {
+      const double u = (sm[i] / vis[i]) + c_explore * std::sqrt(log_n / vis[i]) + rng.next() * 1e-6;
+      if (u > best_v) { best_v = u; best = i; }
+    }
+    return best;
+  };
+
+  // Quick tactical continuation for depth >= 2 inside C++ (aim at closest enemy + advance/strafe)
+  auto make_rollout_plan = [&](const thor::State& st, int tm) {
+    thor::TeamPlan tp{};
+    const int base_id = (tm == 1) ? 1 : 4;
+    const int opp_base = (tm == 1) ? 4 : 1;
+    for (int k = 0; k < 3; ++k) {
+      const int sid = base_id + k;
+      const thor::Ship& s = st.ships[sid];
+      tp.m[k].ship_id = sid;
+      if (!s.alive) { tp.m[k].present = false; continue; }
+      tp.m[k].present = true;
+      int tgt = -1; double best_d = 1e18;
+      for (int e = 0; e < 3; ++e) {
+        const thor::Ship& es = st.ships[opp_base + e];
+        if (!es.alive) continue;
+        const double d = std::hypot(es.x - s.x, es.y - s.y);
+        if (d < best_d) { best_d = d; tgt = opp_base + e; }
+      }
+      if (tgt < 0) {
+        tp.m[k] = {sid, s.x, s.y, s.rotation, thor::W_NONE, s.x, s.y, true};
+        continue;
+      }
+      const thor::Ship& es = st.ships[tgt];
+      const double ang = std::atan2(es.y - s.y, es.x - s.x) + (rng.next() - 0.5) * 1.4;
+      const double step = s.speed * (0.45 + 0.45 * rng.next());
+      tp.m[k].x = s.x + std::cos(ang) * step;
+      tp.m[k].y = s.y + std::sin(ang) * step;
+      tp.m[k].tx = es.x + (rng.next() - 0.5) * 40.0;
+      tp.m[k].ty = es.y + (rng.next() - 0.5) * 40.0;
+      tp.m[k].arma = (rng.next() < 0.55) ? s.arma1 : s.arma2;
+    }
+    thor::sanitize_team_plan(st, tm, tp);
+    return tp;
+  };
+
+  while (elapsed_ms() < deadline_ms && sims < 3000) {
+    const int i = select_ucb(my_visits, my_sum);
+    const int j = select_ucb(opp_visits, opp_sum);
+
+    thor::State sim = root_st;
+    thor::Move combined[7];
+    if (team == 1) thor::combine_moves(my_root[i], opp_root[j], combined);
+    else thor::combine_moves(opp_root[j], my_root[i], combined);
+    thor::resolve_turn(sim, combined);
+    sims += 1;
+
+    for (int d = 1; d < max_depth && sim.outcome == 0; ++d) {
+      auto r_my = make_rollout_plan(sim, team);
+      auto r_opp = make_rollout_plan(sim, enemy_team);
+      if (team == 1) thor::combine_moves(r_my, r_opp, combined);
+      else thor::combine_moves(r_opp, r_my, combined);
+      thor::resolve_turn(sim, combined);
+      sims += 1;
+    }
+
+    const double v = std::tanh(thor::evaluate_state_cpp(sim, team, w, nn) / 1200.0);
+    total_visits += 1;
+    my_visits[i] += 1;
+    my_sum[i] += v;
+    opp_visits[j] += 1;
+    opp_sum[j] -= v;
+  }
+
+  int best_i = 0;
+  double best_score = -1e18;
+  for (int i = 0; i < K; ++i) {
+    const double s = my_visits[i] > 0 ? (my_sum[i] / my_visits[i]) : -1e9;
+    if (s > best_score) { best_score = s; best_i = i; }
+  }
+
+  napi_value out_obj, v_best, v_vis, v_sims;
+  napi_create_object(env, &out_obj);
+  napi_create_int32(env, best_i, &v_best);
+  napi_create_int32(env, total_visits, &v_vis);
+  napi_create_int32(env, sims, &v_sims);
+  napi_set_named_property(env, out_obj, "bestIndex", v_best);
+  napi_set_named_property(env, out_obj, "visits", v_vis);
+  napi_set_named_property(env, out_obj, "sims", v_sims);
+  return out_obj;
+}
+
+// runDoubleOracleH2: 2-turn horizon (H=2) + EMP-setup lookahead + human-like evasive opponent modeling
+static napi_value napi_run_double_oracle_h2(napi_env env, napi_callback_info info) {
+  size_t argc = 12;
+  napi_value args[12];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  double *st_ptr, *my_ptr, *opp_ptr, *w_ptr;
+  size_t st_len, my_len, opp_len, w_len;
+  int32_t* nn_sizes_ptr = nullptr; size_t nn_sizes_len = 0;
+  float* nn_params_ptr = nullptr; size_t nn_params_len = 0;
+
+  if (argc < 12 || !get_f64_ptr(env, args[0], &st_ptr, &st_len) ||
+      !get_f64_ptr(env, args[1], &my_ptr, &my_len) ||
+      !get_f64_ptr(env, args[2], &opp_ptr, &opp_len) ||
+      !get_f64_ptr(env, args[3], &w_ptr, &w_len)) {
+    napi_throw_type_error(env, nullptr, "Invalid buffers in runDoubleOracleH2");
+    return nullptr;
+  }
+
+  thor::NnueNet nn{};
+  double nn_blend = 0.0;
+  napi_get_value_double(env, args[6], &nn_blend);
+  if (nn_blend > 0.0 && get_i32_ptr(env, args[4], &nn_sizes_ptr, &nn_sizes_len) &&
+      get_f32_ptr(env, args[5], &nn_params_ptr, &nn_params_len) && nn_sizes_len >= 2) {
+    nn.enabled = true;
+    nn.n_layers = static_cast<int>(nn_sizes_len) - 1;
+    for (size_t i = 0; i < nn_sizes_len && i < 5; ++i) nn.sizes[i] = nn_sizes_ptr[i];
+    nn.params = nn_params_ptr;
+    nn.total_params = static_cast<int>(nn_params_len);
+    nn.blend = nn_blend;
+  }
+
+  int32_t team = 1, seed = 1, pop_size = 18, top_k = 6;
+  double budget_ms = 50.0;
+  napi_get_value_int32(env, args[7], &team);
+  napi_get_value_double(env, args[8], &budget_ms);
+  napi_get_value_int32(env, args[9], &seed);
+  napi_get_value_int32(env, args[10], &pop_size);
+  napi_get_value_int32(env, args[11], &top_k);
+
+  const int enemy_team = (team == 1) ? 2 : 1;
+  const thor::State base_st = thor::unpack_state(st_ptr);
+  const thor::EvalWeights w = {
+    w_ptr[0], w_ptr[1], w_ptr[2], w_ptr[3], w_ptr[4],
+    w_ptr[5], w_ptr[6], w_ptr[7], w_ptr[8], w_ptr[9]
+  };
+
+  const int n_my_seeds = static_cast<int>(my_len / 21);
+  const int n_opp_seeds = static_cast<int>(opp_len / 21);
+
+  std::vector<thor::TeamPlan> my_seeds, opp_pool;
+  for (int i = 0; i < n_my_seeds; ++i) {
+    auto p = thor::unpack_team_plan(my_ptr + i * 21, team);
+    thor::sanitize_team_plan(base_st, team, p);
+    my_seeds.push_back(p);
+  }
+  for (int i = 0; i < n_opp_seeds; ++i) {
+    auto p = thor::unpack_team_plan(opp_ptr + i * 21, enemy_team);
+    thor::sanitize_team_plan(base_st, enemy_team, p);
+    opp_pool.push_back(p);
+  }
+
+  thor::Rng rng(static_cast<uint32_t>(seed));
+
+  // Inject 2 human-like lateral-juke/kiting plans into opp_pool so bot doesn't overfit to predictable bot movement
+  auto make_evasive_plan = [&](const thor::State& st, int tm, double side_sign) {
+    thor::TeamPlan tp{};
+    const int base_id = (tm == 1) ? 1 : 4;
+    const int opp_base = (tm == 1) ? 4 : 1;
+    for (int k = 0; k < 3; ++k) {
+      const int sid = base_id + k;
+      const thor::Ship& s = st.ships[sid];
+      tp.m[k].ship_id = sid;
+      if (!s.alive) { tp.m[k].present = false; continue; }
+      tp.m[k].present = true;
+      int tgt = -1; double best_hp = 1e18;
+      for (int e = 0; e < 3; ++e) {
+        const thor::Ship& es = st.ships[opp_base + e];
+        if (!es.alive) continue;
+        if (es.hp < best_hp) { best_hp = es.hp; tgt = opp_base + e; }
+      }
+      if (tgt < 0) {
+        tp.m[k] = {sid, s.x, s.y, s.rotation, thor::W_NONE, s.x, s.y, true};
+        continue;
+      }
+      const thor::Ship& es = st.ships[tgt];
+      const double ang = std::atan2(es.y - s.y, es.x - s.x);
+      // Perpendicular kiting (90 deg + slight retreat)
+      const double move_ang = ang + side_sign * (thor::PI * 0.58);
+      const double step = s.speed * 0.88;
+      tp.m[k].x = s.x + std::cos(move_ang) * step;
+      tp.m[k].y = s.y + std::sin(move_ang) * step;
+      tp.m[k].tx = es.x;
+      tp.m[k].ty = es.y;
+      if (s.arma1 == thor::W_LASER || s.arma2 == thor::W_LASER) tp.m[k].arma = thor::W_LASER;
+      else if (s.arma1 == thor::W_TORPEDO || s.arma2 == thor::W_TORPEDO) tp.m[k].arma = thor::W_TORPEDO;
+      else tp.m[k].arma = s.arma1;
+    }
+    thor::sanitize_team_plan(st, tm, tp);
+    return tp;
+  };
+  opp_pool.push_back(make_evasive_plan(base_st, enemy_team, 1.0));
+  opp_pool.push_back(make_evasive_plan(base_st, enemy_team, -1.0));
+
+  // Fast tactical turn-2 continuation (with EMP-rush & finish-kill awareness)
+  auto make_tactical_t2 = [&](const thor::State& st, int tm) {
+    thor::TeamPlan tp{};
+    const int base_id = (tm == 1) ? 1 : 4;
+    const int opp_base = (tm == 1) ? 4 : 1;
+    for (int k = 0; k < 3; ++k) {
+      const int sid = base_id + k;
+      const thor::Ship& s = st.ships[sid];
+      tp.m[k].ship_id = sid;
+      if (!s.alive) { tp.m[k].present = false; continue; }
+      tp.m[k].present = true;
+      int tgt = -1; double best_score = 1e18;
+      for (int e = 0; e < 3; ++e) {
+        const thor::Ship& es = st.ships[opp_base + e];
+        if (!es.alive) continue;
+        const double sc = es.hp + std::hypot(es.x - s.x, es.y - s.y) * 0.6;
+        if (sc < best_score) { best_score = sc; tgt = opp_base + e; }
+      }
+      if (tgt < 0) {
+        tp.m[k] = {sid, s.x, s.y, s.rotation, thor::W_NONE, s.x, s.y, true};
+        continue;
+      }
+      const thor::Ship& es = st.ships[tgt];
+      const double d = std::hypot(es.x - s.x, es.y - s.y);
+      const double ang = std::atan2(es.y - s.y, es.x - s.x);
+      const bool has_emp = (s.arma1 == thor::W_EMP || s.arma2 == thor::W_EMP);
+      const bool has_laser = (s.arma1 == thor::W_LASER || s.arma2 == thor::W_LASER);
+      const bool has_torp = (s.arma1 == thor::W_TORPEDO || s.arma2 == thor::W_TORPEDO);
+      const bool has_gran = (s.arma1 == thor::W_GRENADE || s.arma2 == thor::W_GRENADE);
+
+      if (has_emp && !es.disabled && d <= s.speed + 48.0) {
+        // Rush into EMP range and stun!
+        const double step = std::min(s.speed, std::max(0.0, d - 28.0));
+        tp.m[k].x = s.x + std::cos(ang) * step;
+        tp.m[k].y = s.y + std::sin(ang) * step;
+        tp.m[k].tx = es.x;
+        tp.m[k].ty = es.y;
+        tp.m[k].arma = thor::W_EMP;
+      } else {
+        const double strafe = ang + ((k % 2 == 0) ? 1.15 : -1.15);
+        const double step = s.speed * 0.72;
+        tp.m[k].x = s.x + std::cos(strafe) * step;
+        tp.m[k].y = s.y + std::sin(strafe) * step;
+        tp.m[k].tx = es.x;
+        tp.m[k].ty = es.y;
+        if (has_laser) tp.m[k].arma = thor::W_LASER;
+        else if (has_torp && d < 380.0) tp.m[k].arma = thor::W_TORPEDO;
+        else if (has_gran) tp.m[k].arma = thor::W_GRENADE;
+        else tp.m[k].arma = s.arma1;
+      }
+    }
+    thor::sanitize_team_plan(st, tm, tp);
+    return tp;
+  };
+
+  const auto t0 = std::chrono::steady_clock::now();
+  const double deadline_ms = std::max(10.0, budget_ms * 0.85);
+  auto elapsed_ms = [&]() {
+    return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+  };
+
+  int evals = 0;
+  auto sim_score_h2 = [&](const thor::TeamPlan& my_p, const thor::TeamPlan& opp_p, bool do_h2) {
+    thor::State sim1 = base_st;
+    thor::Move combined[7];
+    if (team == 1) thor::combine_moves(my_p, opp_p, combined);
+    else thor::combine_moves(opp_p, my_p, combined);
+    thor::resolve_turn(sim1, combined);
+    evals += 1;
+    const double v1 = thor::evaluate_state_cpp(sim1, team, w, nn);
+    if (!do_h2 || sim1.outcome != 0) return v1;
+
+    thor::State sim2 = sim1;
+    auto my_t2 = make_tactical_t2(sim1, team);
+    auto opp_t2 = make_tactical_t2(sim1, enemy_team);
+    if (team == 1) thor::combine_moves(my_t2, opp_t2, combined);
+    else thor::combine_moves(opp_t2, my_t2, combined);
+    thor::resolve_turn(sim2, combined);
+    evals += 1;
+    const double v2 = thor::evaluate_state_cpp(sim2, team, w, nn);
+    return 0.62 * v1 + 0.38 * v2;
+  };
+
+  struct ScoredPlan {
+    thor::TeamPlan plan;
+    double fitness;
+  };
+
+  auto eval_my = [&](const thor::TeamPlan& p, bool do_h2) {
+    double mn = 1e18, sm = 0.0;
+    for (const auto& op : opp_pool) {
+      const double v = sim_score_h2(p, op, do_h2);
+      if (v < mn) mn = v;
+      sm += v;
+    }
+    return 0.60 * mn + 0.40 * (sm / std::max<size_t>(1, opp_pool.size()));
+  };
+
+  // Phase 1: Fast 1-ply exploration + H=2 refinement
+  std::vector<ScoredPlan> pop;
+  pop.reserve(pop_size);
+  for (int i = 0; i < pop_size; ++i) {
+    if (i >= 3 && elapsed_ms() > deadline_ms * 0.55) break;
+    thor::TeamPlan p = (i < n_my_seeds)
+      ? my_seeds[i]
+      : thor::mutate_plan(base_st, team, my_seeds[i % n_my_seeds], 55.0, 34.0, rng);
+    pop.push_back({p, eval_my(p, false)});
+  }
+  std::sort(pop.begin(), pop.end(), [](const ScoredPlan& a, const ScoredPlan& b) { return a.fitness > b.fitness; });
+
+  for (int wave = 0; wave < 2 && elapsed_ms() < deadline_ms * 0.72; ++wave) {
+    for (int gen = 0; gen < 3 && elapsed_ms() < deadline_ms * 0.68; ++gen) {
+      const double sp = std::max(10.0, 48.0 * std::pow(0.78, wave * 3 + gen));
+      const double sa = std::max(6.0, 30.0 * std::pow(0.78, wave * 3 + gen));
+      const int elite = std::max(2, static_cast<int>(pop.size()) / 3);
+      std::vector<ScoredPlan> next_pop(pop.begin(), pop.begin() + elite);
+      while (static_cast<int>(next_pop.size()) < pop_size && elapsed_ms() < deadline_ms * 0.68) {
+        const auto& p1 = pop[static_cast<int>(rng.next() * elite) % elite].plan;
+        const int r2_max = std::min<int>(pop.size(), elite + 4);
+        const auto& p2 = pop[static_cast<int>(rng.next() * r2_max) % r2_max].plan;
+        auto child = thor::mutate_plan(base_st, team, thor::crossover_plan(p1, p2, rng), sp, sa, rng);
+        next_pop.push_back({child, eval_my(child, wave >= 1)});
+      }
+      pop = std::move(next_pop);
+      std::sort(pop.begin(), pop.end(), [](const ScoredPlan& a, const ScoredPlan& b) { return a.fitness > b.fitness; });
+    }
+
+    if (wave == 0 && elapsed_ms() < deadline_ms * 0.72 && opp_pool.size() < 8) {
+      const int check_n = std::min<int>(3, pop.size());
+      thor::TeamPlan best_counter = opp_pool[0];
+      double best_counter_val = 1e18;
+      for (int c = 0; c < 8 && elapsed_ms() < deadline_ms * 0.75; ++c) {
+        const auto& base_op = opp_pool[c % opp_pool.size()];
+        auto cand_op = thor::mutate_plan(base_st, enemy_team, base_op, 44.0, 28.0, rng);
+        double avg_v = 0.0;
+        for (int k = 0; k < check_n; ++k) avg_v += sim_score_h2(pop[k].plan, cand_op, false);
+        avg_v /= check_n;
+        if (avg_v < best_counter_val) {
+          best_counter_val = avg_v;
+          best_counter = cand_op;
+        }
+      }
+      opp_pool.push_back(best_counter);
+    }
+  }
+
+  // Final H=2 exact payoff matrix on top-K x opp_pool
+  const int final_k = std::min<int>(top_k, pop.size());
+  const int final_m = static_cast<int>(opp_pool.size());
+
+  napi_value out_obj;
+  napi_create_object(env, &out_obj);
+
+  napi_value plans_ab, plans_ta;
+  void* plans_data = nullptr;
+  napi_create_arraybuffer(env, final_k * 21 * sizeof(double), &plans_data, &plans_ab);
+  napi_create_typedarray(env, napi_float64_array, final_k * 21, plans_ab, 0, &plans_ta);
+  double* plans_out = static_cast<double*>(plans_data);
+
+  napi_value mat_ab, mat_ta;
+  void* mat_data = nullptr;
+  napi_create_arraybuffer(env, final_k * final_m * sizeof(double), &mat_data, &mat_ab);
+  napi_create_typedarray(env, napi_float64_array, final_k * final_m, mat_ab, 0, &mat_ta);
+  double* mat_out = static_cast<double*>(mat_data);
+
+  for (int i = 0; i < final_k; ++i) {
+    thor::pack_team_plan(pop[i].plan, plans_out + i * 21);
+    for (int j = 0; j < final_m; ++j) {
+      mat_out[i * final_m + j] = sim_score_h2(pop[i].plan, opp_pool[j], true);
+    }
+  }
+
+  napi_value v_k, v_m, v_evals;
+  napi_create_int32(env, final_k, &v_k);
+  napi_create_int32(env, final_m, &v_m);
+  napi_create_int32(env, evals, &v_evals);
+
+  napi_set_named_property(env, out_obj, "plans", plans_ta);
+  napi_set_named_property(env, out_obj, "matrix", mat_ta);
+  napi_set_named_property(env, out_obj, "topK", v_k);
+  napi_set_named_property(env, out_obj, "topM", v_m);
+  napi_set_named_property(env, out_obj, "evals", v_evals);
+  return out_obj;
+}
+
+static napi_value Init(napi_env env, napi_value exports) {
+  napi_property_descriptor props[] = {
+    {"simulateTurn", nullptr, napi_simulate_turn, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"runDoubleOracle", nullptr, napi_run_double_oracle, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"runDoubleOracleH2", nullptr, napi_run_double_oracle_h2, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"evalMatrix", nullptr, napi_eval_matrix, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"runSmMcts", nullptr, napi_run_sm_mcts, nullptr, nullptr, nullptr, napi_default, nullptr},
+  };
+  napi_define_properties(env, exports, sizeof(props) / sizeof(props[0]), props);
+  return exports;
+}
+
+NAPI_MODULE(NODE_GYP_MODULE_NAME, Init)

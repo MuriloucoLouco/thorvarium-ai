@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Thorvarium Protocol Interface (TPI) v1",
+  "description": "JSON-Lines stdin/stdout protocol for polyglot Thorvarium AI agents",
+  "type": "object",
+  "required": ["type"],
+  "properties": {
+    "type": {
+      "enum": [
+        "handshake",
+        "hello",
+        "choose_loadout",
+        "loadout",
+        "plan_turn",
+        "moves",
+        "game_over",
+        "ack"
+      ]
+    },
+    "protocol_version": { "type": "integer", "const": 1 },
+    "id": { "type": "integer" }
+  }
+}

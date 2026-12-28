@@ -1,0 +1,147 @@
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { create_random_agent, create_legacy_agent } = require('./baselines/index.js');
+const { create_evolved_nash_agent } = require('./search/evolved_nash.js');
+const {
+  create_rhea_double_oracle_agent,
+  DEFAULT_NNUE_V2_MODEL_PATH,
+} = require('./search/rhea_double_oracle.js');
+const { DEFAULT_LOADOUTS_MODEL_PATH } = require('./evolution/loadout_coevo.js');
+const { DEFAULT_WEIGHTS } = require('./search/tactical_eval.js');
+
+const DEFAULT_EVOLVED_MODEL_PATH = path.join(__dirname, '..', 'models', 'evolved_weights.json');
+
+function load_evolved_weights(file_path = DEFAULT_EVOLVED_MODEL_PATH) {
+  if (!fs.existsSync(file_path)) {
+    return { ...DEFAULT_WEIGHTS };
+  }
+  try {
+    const data = JSON.parse(fs.readFileSync(file_path, 'utf8'));
+    return { ...DEFAULT_WEIGHTS, ...(data.weights || data) };
+  } catch (_) {
+    return { ...DEFAULT_WEIGHTS };
+  }
+}
+
+function load_evolved_loadouts(file_path = DEFAULT_LOADOUTS_MODEL_PATH) {
+  if (!fs.existsSync(file_path)) {
+    return null;
+  }
+  try {
+    return JSON.parse(fs.readFileSync(file_path, 'utf8'));
+  } catch (_) {
+    return null;
+  }
+}
+
+function create_agent(id, options = {}) {
+  switch (id) {
+    case 'random':
+      return create_random_agent();
+    case 'legacy-facil':
+      return create_legacy_agent('facil');
+    case 'legacy-medio':
+      return create_legacy_agent('medio');
+    case 'legacy-dificil':
+      return create_legacy_agent('dificil');
+    case 'evolved-nash': {
+      const weights = options.weights || load_evolved_weights(options.model_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      return create_evolved_nash_agent({
+        name: 'evolved-nash',
+        weights,
+        evolved_loadouts,
+        ...options,
+      });
+    }
+    case 'rhea-do-native': {
+      const weights = options.weights || load_evolved_weights(options.weights_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      return create_rhea_double_oracle_agent({
+        name: 'rhea-do-native',
+        weights,
+        evolved_loadouts,
+        ...options,
+      });
+    }
+    case 'nnue-v2-native': {
+      const weights = options.weights || load_evolved_weights(options.weights_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      return create_rhea_double_oracle_agent({
+        name: 'nnue-v2-native',
+        paradigm: 'native-cpp-nnue-v2-double-oracle',
+        weights,
+        evolved_loadouts,
+        nnue_model_path: options.model_path || DEFAULT_NNUE_V2_MODEL_PATH,
+        nn_blend: options.nn_blend ?? 0.45,
+        ...options,
+      });
+    }
+    case 'rhea-do-h2': {
+      const weights = options.weights || load_evolved_weights(options.weights_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      return create_rhea_double_oracle_agent({
+        name: 'rhea-do-h2',
+        paradigm: 'native-cpp-double-oracle-h2',
+        horizon: 2,
+        pop_size: 18,
+        weights,
+        evolved_loadouts,
+        ...options,
+      });
+    }
+    case 'nnue-h2-native': {
+      const weights = options.weights || load_evolved_weights(options.weights_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      return create_rhea_double_oracle_agent({
+        name: 'nnue-h2-native',
+        paradigm: 'native-cpp-nnue-h2-double-oracle',
+        horizon: 2,
+        pop_size: 18,
+        weights,
+        evolved_loadouts,
+        nnue_model_path: options.model_path || DEFAULT_NNUE_V2_MODEL_PATH,
+        nn_blend: options.nn_blend ?? 0.45,
+        ...options,
+      });
+    }
+    default:
+      throw new Error(`Agente desconhecido: "${id}"`);
+  }
+}
+
+function list_available_agents() {
+  const base = [
+    'random',
+    'legacy-facil',
+    'legacy-medio',
+    'legacy-dificil',
+    'evolved-nash',
+    'rhea-do-native',
+  ];
+  if (fs.existsSync(DEFAULT_NNUE_V2_MODEL_PATH)) {
+    base.push('nnue-v2-native');
+  }
+  base.push('rhea-do-h2');
+  if (fs.existsSync(DEFAULT_NNUE_V2_MODEL_PATH)) {
+    base.push('nnue-h2-native');
+  }
+  return base;
+}
+
+module.exports = {
+  create_agent,
+  list_available_agents,
+  load_evolved_weights,
+  load_evolved_loadouts,
+  DEFAULT_EVOLVED_MODEL_PATH,
+  DEFAULT_LOADOUTS_MODEL_PATH,
+  DEFAULT_NNUE_V2_MODEL_PATH,
+};

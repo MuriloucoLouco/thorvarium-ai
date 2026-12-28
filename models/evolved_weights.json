@@ -1,0 +1,29 @@
+{
+  "algorithm": "mu-lambda-es",
+  "engine_version": "v2",
+  "generations": 8,
+  "pop_size": 16,
+  "elite_count": 4,
+  "best_fitness": 0.9167,
+  "best_generation": 4,
+  "elapsed_sec": 43.32,
+  "param_count": 16,
+  "weights": {
+    "hp_own": 1.1832,
+    "hp_enemy": 0.963,
+    "alive_bonus": 326.7233,
+    "low_hp_enemy_bonus": 51.5595,
+    "disabled_enemy_bonus": 232.4029,
+    "disabled_own_penalty": 212.0423,
+    "cloak_ready_bonus": 76.8052,
+    "center_control": 0.0246,
+    "aoe_spread_penalty": 2.3136,
+    "hazard_penalty": 1.5293,
+    "lead_factor": 0.7896,
+    "strafe_dist_ratio": 0.7236,
+    "kite_dist_ratio": 0.9361,
+    "rush_dist_ratio": 0.8876,
+    "shield_hp_threshold": 0.563,
+    "autodestruct_hp_threshold": 0.3066
+  }
+}

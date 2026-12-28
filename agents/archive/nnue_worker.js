@@ -1,0 +1,87 @@
+'use strict';
+
+const { parentPort, workerData } = require('node:worker_threads');
+const { BattleEngine, sanitize_moves, mulberry32 } = require('../../engine/js/index.js');
+const { extract_state_features } = require('./nn_core.js');
+const { evaluate_state, DEFAULT_WEIGHTS } = require('../search/tactical_eval.js');
+const { create_legacy_agent } = require('../baselines/index.js');
+const { create_nash_matrix_agent } = require('../search/nash_matrix.js');
+const { create_rhea_nash_agent } = require('../search/rhea_nash.js');
+
+async function play_and_collect(agent1, agent2, seed, time_budget_ms, weights) {
+  const rng = mulberry32(seed);
+  const c1 = await agent1.choose_loadout({ equipe: 1, seed: seed * 31 + 1, time_budget_ms, rng });
+  const c2 = await agent2.choose_loadout({ equipe: 2, seed: seed * 31 + 2, time_budget_ms, rng });
+  c1.equipe = 1;
+  c2.equipe = 2;
+
+  const eng = new BattleEngine({ team1_choices: c1, team2_choices: c2, version: 'v2' });
+  const trajectory = [];
+
+  for (let r = 1; r <= 35 && !eng.outcome; r += 1) {
+    const m1 = sanitize_moves(
+      eng,
+      1,
+      await agent1.plan_turn(eng, 1, { time_budget_ms, seed: seed * 100 + r * 2 })
+    );
+    const m2 = sanitize_moves(
+      eng,
+      2,
+      await agent2.plan_turn(eng, 2, { time_budget_ms, seed: seed * 100 + r * 2 + 1 })
+    );
+    eng.resolve_turn(m1, m2);
+
+    if (!eng.outcome) {
+      trajectory.push({
+        round: r,
+        f1: Array.from(extract_state_features(eng, 1)),
+        f2: Array.from(extract_state_features(eng, 2)),
+        h1: evaluate_state(eng, 1, weights),
+      });
+    }
+  }
+
+  let outcome1 = 0;
+  if (eng.outcome === 'team1_win') outcome1 = 1;
+  else if (eng.outcome === 'team2_win') outcome1 = -1;
+  else {
+    const h = evaluate_state(eng, 1, weights);
+    outcome1 = Math.tanh(h / 1200);
+  }
+
+  const total_rounds = Math.max(1, trajectory.length);
+  const samples = [];
+  for (const step of trajectory) {
+    const discount = Math.pow(0.97, Math.max(0, total_rounds - step.round));
+    const h_norm = Math.tanh(step.h1 / 1500);
+    const target1 = 0.7 * (outcome1 * discount) + 0.3 * h_norm;
+    samples.push({ x: step.f1, y: target1 });
+    samples.push({ x: step.f2, y: -target1 });
+  }
+  return samples;
+}
+
+async function run() {
+  const { seeds, time_budget_ms, weights } = workerData;
+  const w = weights || DEFAULT_WEIGHTS;
+  const pool = [
+    create_rhea_nash_agent({ name: 'rn', pop_size: 8, opp_samples: 3, weights: w }),
+    create_nash_matrix_agent({ name: 'nm', candidates: 5, weights: w }),
+    create_legacy_agent('dificil'),
+  ];
+
+  const all_samples = [];
+  for (let i = 0; i < seeds.length; i += 1) {
+    const s = seeds[i];
+    const a1 = pool[i % pool.length];
+    const a2 = pool[(i + 1 + Math.floor(i / pool.length)) % pool.length];
+    const samples = await play_and_collect(a1, a2, s, time_budget_ms, w);
+    for (const item of samples) all_samples.push(item);
+  }
+  parentPort.postMessage(all_samples);
+}
+
+run().catch((err) => {
+  parentPort.postMessage({ error: err.message });
+  process.exit(1);
+});

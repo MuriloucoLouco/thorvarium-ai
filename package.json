@@ -1,0 +1,21 @@
+{
+  "name": "thorvarium-ai",
+  "version": "0.1.0",
+  "description": "Polyglot AI research laboratory, benchmark arena, and bot engines for Thorvarium",
+  "license": "GPL-3.0-or-later",
+  "scripts": {
+    "test": "node --test tests/*.test.js",
+    "build:native": "g++ -O3 -march=native -shared -fPIC -std=c++17 -I/usr/include/node engine/native/thorvarium_native.cpp -o engine/native/thorvarium_native.node",
+    "bench": "node scripts/bench_engine.js",
+    "tournament": "node arena/tournament.js",
+    "psro": "node arena/psro_league.js",
+    "train:es": "node agents/evolution/es_tuner.js",
+    "train:loadouts": "node agents/evolution/loadout_coevo.js",
+    "train:nnue:v2": "node agents/hybrid/nnue_v2_trainer.js",
+    "bridge": "node protocol/ffdk_bridge.js"
+  },
+  "dependencies": {
+    "xml2js": "^0.6.2",
+    "xmlbuilder": "^15.1.1"
+  }
+}
