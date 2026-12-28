@@ -36,6 +36,7 @@ function create_rhea_double_oracle_agent({
   policy_model_path = null,
   policy_seeds_count = 4,
   horizon = 1,
+  threads = 1,
 } = {}) {
   let nn_sizes = null;
   let nn_params = null;
@@ -89,6 +90,7 @@ function create_rhea_double_oracle_agent({
         pop_size,
         top_k,
         horizon,
+        threads,
       });
 
       if (!res.plans || res.plans.length === 0) return my_seeds[0];

@@ -220,8 +220,9 @@ if (require.main === module) {
   const port = Number.parseInt(get_arg('--port', process.env.GAME_PORT || '9000'), 10);
   const room_id = get_arg('--room', process.env.ROOM_ID || 'Thorvarium2');
   const time_budget_ms = Number.parseInt(get_arg('--budget', process.env.AI_BUDGET_MS || '120'), 10);
+  const threads = Number.parseInt(get_arg('--threads', process.env.AI_THREADS || '1'), 10);
 
-  const agent = create_agent(agent_id);
+  const agent = create_agent(agent_id, { threads });
   const bridge = new FfdkAgentBridge({
     agent,
     username,
