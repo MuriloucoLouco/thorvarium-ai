@@ -16,6 +16,9 @@ def export_checkpoint(
     chunks = []
     offset = 0
     for k, v in sd.items():
+        # Cabeças auxiliares estilo KataGo (aux_*) servem apenas no treino; 0 FLOPs em runtime!
+        if k.startswith("aux_"):
+            continue
         arr = v.detach().cpu().float().contiguous().numpy().reshape(-1)
         tensors[k] = {"offset": offset, "shape": list(v.shape), "len": int(arr.size)}
         chunks.append(arr)

@@ -426,6 +426,99 @@ function solve_nash_regret_matching(matrix, iterations = 200) {
   return { row_strategy, col_strategy, value };
 }
 
+/**
+ * Solver piKL-Hedge (Cicero / Meta Diplomacy) para equilíbrio simultâneo regularizado por KL:
+ *   max_{p} E[p^T A q] - lambda * D_KL(p || row_prior)
+ * Normaliza a matriz de payoff para escala [-1, 1] de modo que `lambda` seja invariante à escala.
+ */
+function solve_pikl_hedge(matrix, { row_prior = null, col_prior = null, lambda = 0.06, iterations = 250 } = {}) {
+  const M = matrix.length;
+  const N = M > 0 ? matrix[0].length : 0;
+  if (M === 0 || N === 0) return { row_strategy: [], col_strategy: [], value: 0 };
+  if (M === 1) return { row_strategy: [1], col_strategy: Array(N).fill(1 / N), value: Math.min(...matrix[0]) };
+
+  let min_v = Infinity;
+  let max_v = -Infinity;
+  for (let i = 0; i < M; i += 1) {
+    for (let j = 0; j < N; j += 1) {
+      const v = matrix[i][j];
+      if (v < min_v) min_v = v;
+      if (v > max_v) max_v = v;
+    }
+  }
+  const span = Math.max(1e-6, max_v - min_v);
+  const norm = (v) => (2 * (v - min_v)) / span - 1;
+
+  const log_rp = new Float64Array(M);
+  const log_cp = new Float64Array(N);
+  for (let i = 0; i < M; i += 1) {
+    const pr = row_prior && row_prior[i] > 0 ? row_prior[i] : 1 / M;
+    log_rp[i] = Math.log(Math.max(1e-6, pr));
+  }
+  for (let j = 0; j < N; j += 1) {
+    const pc = col_prior && col_prior[j] > 0 ? col_prior[j] : 1 / N;
+    log_cp[j] = Math.log(Math.max(1e-6, pc));
+  }
+
+  const row_q = new Float64Array(M);
+  const col_q = new Float64Array(N);
+  const row_sum = new Float64Array(M);
+  const col_sum = new Float64Array(N);
+  const p = new Float64Array(M);
+  const q = new Float64Array(N);
+
+  const softmax_pikl = (cum_q, log_pr, out, len, inv_denom) => {
+    let mx = -Infinity;
+    for (let i = 0; i < len; i += 1) {
+      const z = (cum_q[i] + lambda * log_pr[i]) * inv_denom;
+      out[i] = z;
+      if (z > mx) mx = z;
+    }
+    let s = 0;
+    for (let i = 0; i < len; i += 1) {
+      out[i] = Math.exp(Math.max(-40, out[i] - mx));
+      s += out[i];
+    }
+    for (let i = 0; i < len; i += 1) out[i] /= Math.max(1e-12, s);
+  };
+
+  for (let t = 1; t <= iterations; t += 1) {
+    const inv_t = 1 / t;
+    const kappa = Math.sqrt(t) * 0.25;
+    const inv_denom = 1 / (lambda + kappa * inv_t);
+    const mean_rq = new Float64Array(M);
+    const mean_cq = new Float64Array(N);
+    for (let i = 0; i < M; i += 1) mean_rq[i] = row_q[i] * inv_t;
+    for (let j = 0; j < N; j += 1) mean_cq[j] = col_q[j] * inv_t;
+
+    softmax_pikl(mean_rq, log_rp, p, M, inv_denom);
+    softmax_pikl(mean_cq, log_cp, q, N, inv_denom);
+
+    for (let i = 0; i < M; i += 1) row_sum[i] += p[i];
+    for (let j = 0; j < N; j += 1) col_sum[j] += q[j];
+
+    for (let i = 0; i < M; i += 1) {
+      let ev_i = 0;
+      const row = matrix[i];
+      for (let j = 0; j < N; j += 1) ev_i += norm(row[j]) * q[j];
+      row_q[i] += ev_i;
+    }
+    for (let j = 0; j < N; j += 1) {
+      let ev_j = 0;
+      for (let i = 0; i < M; i += 1) ev_j -= norm(matrix[i][j]) * p[i];
+      col_q[j] += ev_j;
+    }
+  }
+
+  const row_strategy = Array.from(row_sum, (v) => v / iterations);
+  const col_strategy = Array.from(col_sum, (v) => v / iterations);
+  let value = 0;
+  for (let i = 0; i < M; i += 1) {
+    for (let j = 0; j < N; j += 1) value += row_strategy[i] * matrix[i][j] * col_strategy[j];
+  }
+  return { row_strategy, col_strategy, value };
+}
+
 function sample_distribution(probs, rng) {
   const r = rng();
   let acc = 0;
@@ -443,5 +536,6 @@ module.exports = {
   evaluate_state,
   generate_candidates,
   solve_nash_regret_matching,
+  solve_pikl_hedge,
   sample_distribution,
 };

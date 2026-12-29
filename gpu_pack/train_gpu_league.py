@@ -43,6 +43,10 @@ def train_gpu_league(
     opp_model = ThorvariumAlphaStarNet().to(device)
     opp_model.eval()
     exploiter_model = ThorvariumAlphaStarNet().to(device)
+    ref_model = ThorvariumAlphaStarNet().to(device)
+    ref_model.load_state_dict(model.state_dict())
+    ref_model.eval()
+    RNAD_ETA = 0.015
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     exp_opt = torch.optim.AdamW(exploiter_model.parameters(), lr=lr * 1.2, weight_decay=1e-4)
     scaler = torch.amp.GradScaler("cuda", enabled=(use_amp and amp_dtype == torch.float16))
@@ -125,11 +129,12 @@ def train_gpu_league(
     def save_checkpoint(upd_idx: int):
         torch.save(
             {
-                "version": 3,
+                "version": 4,
                 "feat_dim": model.feat_dim,
                 "d_model": model.d_model,
                 "n_layers": model.n_layers,
                 "move_bins": model.move_bins,
+                "use_coord": model.use_coord,
                 "state_dict": model.state_dict(),
                 "opt_state": opt.state_dict(),
                 "exploiter_state": exploiter_model.state_dict(),
@@ -199,6 +204,12 @@ def train_gpu_league(
                 obs_buf[t] = obs_np
                 act_buf[t] = act_np
                 lp_buf[t] = lp_t.float().cpu().numpy()
+                # R-NaD (Regularized Nash Dynamics, DeepNash): regulariza recompensa na Fase 4 ancorada na ref_model
+                if stage == 4 and not is_exploiter_turn:
+                    with torch.no_grad(), torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
+                        ref_lp_t, _, _ = ref_model.evaluate(obs_t, act_t)
+                    kl_step = np.clip((lp_t.float() - ref_lp_t.float()).cpu().numpy(), -10.0, 10.0)
+                    rew = rew - RNAD_ETA * kl_step
                 rew_buf[t] = rew
                 done_buf[t] = done.astype(np.float32)
                 val_buf[t] = val_t.float().cpu().numpy()
@@ -221,12 +232,51 @@ def train_gpu_league(
             ret = adv + val_buf
             adv = (adv - adv.mean()) / (adv.std() + 1e-8)
 
+            # Alvos Auxiliares estilo KataGo (zero custo extra de simulador, zero custo em inferência C++!)
+            aux_hp_tgt = np.zeros((T, N, 6), dtype=np.float32)
+            aux_hp_mask = np.zeros((T, N), dtype=np.float32)
+            aux_opp_dir = np.zeros((T, N, 3), dtype=np.int64)
+            aux_opp_mask = np.zeros((T, N, 3), dtype=np.float32)
+            aux_len_tgt = np.zeros((T, N), dtype=np.float32)
+            aux_len_mask = np.zeros((T, N), dtype=np.float32)
+            steps_to_end = np.full(N, -1.0, dtype=np.float32)
+            for t in reversed(range(T)):
+                for e in range(N):
+                    if done_buf[t, e] > 0.5:
+                        steps_to_end[e] = 1.0
+                    elif steps_to_end[e] > 0:
+                        steps_to_end[e] += 1.0
+                valid_len = steps_to_end > 0
+                aux_len_tgt[t, valid_len] = np.clip(steps_to_end[valid_len] / 32.0, 0.0, 1.0)
+                aux_len_mask[t, valid_len] = 1.0
+
+                if t + 3 < T:
+                    no_done = (done_buf[t : t + 3].sum(axis=0) < 0.5)
+                    aux_hp_tgt[t] = obs_buf[t + 3, :, :6, 0] * obs_buf[t + 3, :, :6, 5]
+                    aux_hp_mask[t] = no_done.astype(np.float32)
+
+                if t + 1 < T:
+                    no_done1 = (done_buf[t] < 0.5)
+                    edx = obs_buf[t + 1, :, 3:6, 16]
+                    edy = obs_buf[t + 1, :, 3:6, 17]
+                    alive_e = (obs_buf[t + 1, :, 3:6, 0] > 0.5) & ((np.abs(edx) + np.abs(edy)) > 0.02)
+                    ang = np.arctan2(edy, edx)
+                    sector = np.floor(((ang + np.pi) / (2.0 * np.pi)) * 16.0).astype(np.int64) % 16
+                    aux_opp_dir[t] = sector
+                    aux_opp_mask[t] = (alive_e & no_done1[:, None]).astype(np.float32)
+
             B = T * N
             b_obs = torch.from_numpy(obs_buf.reshape(B, 12, OBS_FEAT_DIM)).to(device, non_blocking=True)
             b_act = torch.from_numpy(act_buf.reshape(B, 3, 4)).to(device, non_blocking=True)
             b_old_lp = torch.from_numpy(lp_buf.reshape(B)).to(device, non_blocking=True)
             b_adv = torch.from_numpy(adv.reshape(B)).to(device, non_blocking=True)
             b_ret = torch.from_numpy(ret.reshape(B)).to(device, non_blocking=True)
+            b_aux_hp = torch.from_numpy(aux_hp_tgt.reshape(B, 6)).to(device, non_blocking=True)
+            b_aux_hp_m = torch.from_numpy(aux_hp_mask.reshape(B)).to(device, non_blocking=True)
+            b_aux_opp = torch.from_numpy(aux_opp_dir.reshape(B, 3)).to(device, non_blocking=True)
+            b_aux_opp_m = torch.from_numpy(aux_opp_mask.reshape(B, 3)).to(device, non_blocking=True)
+            b_aux_len = torch.from_numpy(aux_len_tgt.reshape(B)).to(device, non_blocking=True)
+            b_aux_len_m = torch.from_numpy(aux_len_mask.reshape(B)).to(device, non_blocking=True)
 
             active_model.train()
             mb_size = 512 if device.type == "cuda" else 256
@@ -236,12 +286,18 @@ def train_gpu_league(
                 for start in range(0, B, mb_size):
                     idx = perm[start : start + mb_size]
                     with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                        lp, ent, v = active_model.evaluate(b_obs[idx], b_act[idx])
+                        lp, ent, v, p_hp, p_opp, p_len = active_model.evaluate(b_obs[idx], b_act[idx], return_aux=True)
                         log_ratio = lp - b_old_lp[idx]
                         ratio = torch.exp(log_ratio)
                         s1 = ratio * b_adv[idx]
                         s2 = torch.clamp(ratio, 0.8, 1.2) * b_adv[idx]
-                        loss = -torch.min(s1, s2).mean() + 0.5 * ((v - b_ret[idx]) ** 2).mean() - 0.01 * ent.mean()
+                        ppo_loss = -torch.min(s1, s2).mean() + 0.5 * ((v - b_ret[idx]) ** 2).mean() - 0.01 * ent.mean()
+
+                        hp_loss = (((p_hp - b_aux_hp[idx]) ** 2).mean(dim=-1) * b_aux_hp_m[idx]).sum() / b_aux_hp_m[idx].sum().clamp(min=1.0)
+                        opp_ce = nn.functional.cross_entropy(p_opp.reshape(-1, 16), b_aux_opp[idx].reshape(-1), reduction="none").reshape(-1, 3)
+                        opp_loss = (opp_ce * b_aux_opp_m[idx]).sum() / b_aux_opp_m[idx].sum().clamp(min=1.0)
+                        len_loss = (((p_len - b_aux_len[idx]) ** 2) * b_aux_len_m[idx]).sum() / b_aux_len_m[idx].sum().clamp(min=1.0)
+                        loss = ppo_loss + 0.15 * hp_loss + 0.08 * opp_loss + 0.05 * len_loss
                     active_opt.zero_grad(set_to_none=True)
                     if scaler.is_enabled():
                         scaler.scale(loss).backward()
@@ -270,9 +326,12 @@ def train_gpu_league(
 
             if upd == 1 or upd % 5 == 0 or upd == start_upd + max_updates:
                 print(
-                    f"[AlphaStar-v3 upd {upd} | {role_tag}] steps={total_steps:,} ({sps:,}/s) "
+                    f"[AlphaStar-v4 upd {upd} | {role_tag}] steps={total_steps:,} ({sps:,}/s) "
                     f"eps={upd_eps} winrate={wr:.1f}% loss={last_loss:.3f} kl={last_kl:.4f} ent={last_ent:.2f} elapsed={elapsed:.1f}s"
                 )
+            if stage == 4 and not is_exploiter_turn and (upd % 20 == 0):
+                ref_model.load_state_dict(_cpu_state_dict(model))
+                ref_model.eval()
 
             if stage < 4 and upd_eps >= 40 and wr >= 75.0:
                 stage += 1

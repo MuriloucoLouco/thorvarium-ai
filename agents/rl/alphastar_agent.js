@@ -12,8 +12,11 @@ const {
   DEFAULT_WEIGHTS,
   generate_candidates,
   solve_nash_regret_matching,
+  solve_pikl_hedge,
   sample_distribution,
 } = require('../search/tactical_eval.js');
+const { classify_regime, allocate_turn_budget } = require('../search/regime_classifier.js');
+const { OnlineOpponentModel } = require('../search/opponent_model.js');
 const { pick_evolved_loadout } = require('../search/evolved_nash.js');
 const { CompactMLP } = require('../hybrid/nn_core.js');
 
@@ -208,6 +211,10 @@ function create_alphastar_h2_agent({
   top_k = 7,
   regret_iters = 250,
   threads = 1,
+  use_regime = true,
+  use_pikl = false,
+  use_opponent_model = false,
+  adaptive_time = true,
 } = {}) {
   const net = load_alphastar_net(model_path);
   let nn_sizes = null;
@@ -218,6 +225,7 @@ function create_alphastar_h2_agent({
     nn_sizes = mlp.sizes;
     nn_params = mlp.get_flat_params();
   }
+  const opp_model = new OnlineOpponentModel();
 
   return {
     name,
@@ -226,61 +234,80 @@ function create_alphastar_h2_agent({
       const r = rng || mulberry32(seed || 1);
       return choose_alphastar_loadout(equipe, r, evolved_loadouts);
     },
-    plan_turn(eng, team, { time_budget_ms = 100, seed = 1, rng } = {}) {
+    plan_turn(eng, team, { time_budget_ms = 100, match_budget_remaining_ms = null, seed = 1, rng } = {}) {
       const r = rng || mulberry32(seed || 1);
       const enemy_team = team === 1 ? 2 : 1;
 
+      if (use_opponent_model) {
+        opp_model.observe(eng, team);
+      }
+
+      const regime_info = use_regime
+        ? classify_regime(eng, team, weights)
+        : { weights, h2_mult: 1.0, pikl_lambda: 0.05, criticality: 1.0, obvious_blowout: false, my_alive: 3, opp_alive: 3 };
+
+      const eff_budget_ms = allocate_turn_budget(time_budget_ms, regime_info, {
+        match_budget_remaining_ms,
+        adaptive_time: adaptive_time && use_regime,
+      });
+      const eff_weights = regime_info.weights;
+      const eff_h2_weight = Math.min(0.65, h2_weight * regime_info.h2_mult);
+
       // Escala automaticamente sementes, população e topK conforme qualquer budget (100ms até 42s+)
       const dyn_my_seeds =
-        time_budget_ms >= 8000 ? Math.max(my_neural_seeds, 20)
-          : time_budget_ms >= 4000 ? Math.max(my_neural_seeds, 16)
-            : time_budget_ms >= 1100 ? Math.max(my_neural_seeds, 14)
-              : time_budget_ms >= 350 ? Math.max(my_neural_seeds, 10) : my_neural_seeds;
+        eff_budget_ms >= 8000 ? Math.max(my_neural_seeds, 20)
+          : eff_budget_ms >= 4000 ? Math.max(my_neural_seeds, 16)
+            : eff_budget_ms >= 1100 ? Math.max(my_neural_seeds, 14)
+              : eff_budget_ms >= 350 ? Math.max(my_neural_seeds, 10) : my_neural_seeds;
       const dyn_opp_seeds =
-        time_budget_ms >= 8000 ? Math.max(opp_neural_seeds, 12)
-          : time_budget_ms >= 4000 ? Math.max(opp_neural_seeds, 10)
-            : time_budget_ms >= 1100 ? Math.max(opp_neural_seeds, 8)
-              : time_budget_ms >= 350 ? Math.max(opp_neural_seeds, 6) : opp_neural_seeds;
+        eff_budget_ms >= 8000 ? Math.max(opp_neural_seeds, 12)
+          : eff_budget_ms >= 4000 ? Math.max(opp_neural_seeds, 10)
+            : eff_budget_ms >= 1100 ? Math.max(opp_neural_seeds, 8)
+              : eff_budget_ms >= 350 ? Math.max(opp_neural_seeds, 6) : opp_neural_seeds;
       const dyn_pop =
-        time_budget_ms >= 15000 ? Math.max(pop_size, 120)
-          : time_budget_ms >= 8000 ? Math.max(pop_size, 96)
-            : time_budget_ms >= 4000 ? Math.max(pop_size, 80)
-              : time_budget_ms >= 1100 ? Math.max(pop_size, 64)
-                : time_budget_ms >= 350 ? Math.max(pop_size, 44) : pop_size;
+        eff_budget_ms >= 15000 ? Math.max(pop_size, 120)
+          : eff_budget_ms >= 8000 ? Math.max(pop_size, 96)
+            : eff_budget_ms >= 4000 ? Math.max(pop_size, 80)
+              : eff_budget_ms >= 1100 ? Math.max(pop_size, 64)
+                : eff_budget_ms >= 350 ? Math.max(pop_size, 44) : pop_size;
       const dyn_top_k =
-        time_budget_ms >= 15000 ? Math.max(top_k, 20)
-          : time_budget_ms >= 8000 ? Math.max(top_k, 18)
-            : time_budget_ms >= 4000 ? Math.max(top_k, 16)
-              : time_budget_ms >= 1100 ? Math.max(top_k, 14)
-                : time_budget_ms >= 350 ? Math.max(top_k, 10) : top_k;
+        eff_budget_ms >= 15000 ? Math.max(top_k, 20)
+          : eff_budget_ms >= 8000 ? Math.max(top_k, 18)
+            : eff_budget_ms >= 4000 ? Math.max(top_k, 16)
+              : eff_budget_ms >= 1100 ? Math.max(top_k, 14)
+                : eff_budget_ms >= 350 ? Math.max(top_k, 10) : top_k;
 
       const t0 = performance.now();
       const my_neural = sample_alphastar_seeds(eng, team, net, dyn_my_seeds, r);
       const opp_neural = sample_alphastar_seeds(eng, enemy_team, net, dyn_opp_seeds, r);
 
       if (!is_native_available() || !net || !net.raw_weights) {
-        return my_neural[0] || generate_candidates(eng, team, 1, r, weights)[0];
+        return my_neural[0] || generate_candidates(eng, team, 1, r, eff_weights)[0];
       }
 
-      const my_heur = generate_candidates(eng, team, 4, r, weights);
+      const my_heur = generate_candidates(eng, team, 4, r, eff_weights);
       const opp_heur = generate_candidates(eng, enemy_team, 3, r, DEFAULT_WEIGHTS);
       const my_seeds = [...my_neural, ...my_heur];
       const opp_seeds = [...opp_neural, ...opp_heur];
+      if (use_opponent_model) {
+        const adapted = opp_model.build_adapted_opp_seed(eng, team, r);
+        if (adapted) opp_seeds.push(adapted);
+      }
 
       const elapsed = performance.now() - t0;
-      const search_budget = Math.max(20, time_budget_ms - elapsed);
+      const search_budget = Math.max(20, eff_budget_ms - elapsed);
 
       const res = run_double_oracle_alphastar_native({
         eng,
         my_seeds,
         opp_seeds,
-        weights,
+        weights: eff_weights,
         nn_sizes,
         nn_params,
         nn_blend: nn_params ? nn_blend : 0.0,
         as_weights: net.raw_weights,
         as_value_blend,
-        h2_weight,
+        h2_weight: eff_h2_weight,
         team,
         time_budget_ms: search_budget,
         seed,
@@ -292,7 +319,19 @@ function create_alphastar_h2_agent({
       if (!res.plans || res.plans.length === 0) return my_seeds[0];
       if (res.plans.length === 1) return res.plans[0];
 
-      const { row_strategy } = solve_nash_regret_matching(res.matrix, regret_iters);
+      let row_strategy;
+      if (use_pikl) {
+        const row_prior = res.plans.map((_, idx) => Math.exp(-0.18 * idx));
+        const sum_pr = row_prior.reduce((a, b) => a + b, 0);
+        for (let i = 0; i < row_prior.length; i += 1) row_prior[i] /= sum_pr;
+        row_strategy = solve_pikl_hedge(res.matrix, {
+          row_prior,
+          lambda: regime_info.pikl_lambda,
+          iterations: regret_iters,
+        }).row_strategy;
+      } else {
+        row_strategy = solve_nash_regret_matching(res.matrix, regret_iters).row_strategy;
+      }
       const chosen_idx = sample_distribution(row_strategy, r);
       return res.plans[chosen_idx] || res.plans[0];
     },
