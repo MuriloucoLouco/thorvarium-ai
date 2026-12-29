@@ -259,6 +259,29 @@ A barreira dos **2000+ Elo** foi ultrapassada rodando **100% em CPU** em ~1,3s/t
 
 ---
 
+## Ato 13 — `AlphaStar v3` (25M steps / `g301`), Bradley-Terry Convergido, `NNUE v5`, AVX2 4× FMA (`0,29 ms`) e `gpu_pack v4`
+
+1. **Treino GPU do `AlphaStar v3` (107,6 min, 25,08 milhões de passos, `selfplay_g301`, 5 Exploiters descobertos):**
+   - Exportado para `models/alphastar_v3.bin` (`3,32 MB`, 870.639 floats) + inferência unificada `v2`/`v3` em `alphastar_cpp.hpp` e `alphastar_net.js` (paridade `< 10⁻⁶`).
+   - **Avaliação em escada conectada (`scripts/bench_v3_eval.js`, 436 partidas):** vitória **5/5** do `v3` sobre o `v2` — **Rede Pura `57,8%`** (`+54 Elo`), **100 ms `52,5%`** (`+17`), **Buraco Negro / Cen. 2 `56,7%`** (`+47`), **Deep `2s` `65,0%`** (`+108`), **Deep `10s H=3` `68,8%`** (`+137`).
+   - **Experimento Davi vs Golias:** `AlphaStar v3` (`1s`) com `3× M1` (`1200 HP`, só `Laser + PEM`) contra `3× M5` (`3600 HP`, `Torpedo + Granada`): **`11–1–0` (`95,8%`)** vs `legacy-dificil` e **`9–2–1` (`83,3%`)** vs `hardcore`, descobrindo sozinho a estratégia emergente de *kiting* + incapacitação permanente de tanques via PEM.
+2. **Correção do Solver de Elo (`arena/rating.js`):**
+   - Substituímos o gradiente antigo de `40` passos (que comprimia escadas longas) por **Bradley-Terry MLE via Newton diagonal amortecido** (até 600 iterações) com suavização de Laplace por par jogado (`0,5` empate virtual).
+   - Na régua convergida (âncora `legacy-dificil = 1000`), `as-v3-deep-10000ms` chegou a **`2509 Elo` (`2572 ± 332` Glicko-2)**.
+3. **Otimizações de CPU pós-v3 (Fase A — Ablação Científica):**
+   - **Destilação `NNUE v5` (`agents/hybrid/nnue_v5_distill.js` → `models/nnue_v5.json`):** 63.900 estados de 3.000 jogos do `v3` nos 3 cenários (`val_mse = 0.10405`) → **`61,7%` (`+83 Elo`)** sobre `nnue-v4-native`!
+   - **Sequential Halving no Stage 2 + Endgame `H=3`/`H=4` (`thorvarium_native.cpp`) + Classificador de Regime (`agents/search/regime_classifier.js`):** poda ~45% das linhas dominadas antes do lookahead profundo, destrava `H=3`/`H=4` em finais `<= 2v2` e ajusta pesos/tempo por regime (`58,3%`, `+58 Elo` em `500 ms`; `62,5%`, `+89 Elo` em `100 ms` junto com `NNUE v5`).
+   - *Ablação negativa honesta:* `piKL-Hedge` (`52,1%`) e `OnlineOpponentModel` (`35,4%` em `100 ms` por diluir colunas do Stage 2) foram mantidos apenas como *opt-in* (`false` por padrão).
+   - **Tiling 4× FMA AVX2 + tanh-GELU rápido em `alphastar_cpp.hpp`:** latência do Transformer `v3` (870k params) caiu de **`0,474 ms` → `0,292 ms/eval`** (**+62% mais rápido**, igualando a velocidade do antigo `v2` de 424k params!).
+   - **Nova escada CPU após 4× FMA + `NNUE v5` + Regime + Mutações Focus-Fire/Strafe + `H=3 @ 5s` (`180` partidas, CPU Lab #3):**
+     - `v3-pure` (`1,1 ms`): **`1864 Elo`** → `v3-100ms`: **`2144 Elo`** → `v3-500ms`: **`2346 Elo`** (`77,5%` vs `100 ms`) → `v3-2000ms`: **`2498 Elo`** (`71,9%` vs `500 ms`) → **`v3-5000ms-H3`: `2650 Elo` (`2725 ± 252` Glicko-2, `11V–1E–4D` / `71,9%` / `+163 Elo` sobre `2000 ms`!)** — escalonamento log-linear sem platô!
+4. **`gpu_pack v4` pronto e validado (`5/5` preflight):**
+   - **Coordenação Autoregressiva das 3 naves (`ship 0 → ship 1 → ship 2`, +7k params)** para *focus fire* e *anti-overkill*.
+   - **Cabeças Auxiliares estilo KataGo** (`HP T+3`, setor direcional do inimigo e turnos restantes — descartadas na exportação `.bin`, **0 FLOPs em runtime**).
+   - **R-NaD (Regularized Nash Dynamics, DeepNash)** na Liga Stage 4 (`ref_model` atualizada a cada 20 updates).
+
+---
+
 ## Roteiro Sugerido para o Vídeo no YouTube
 
 | Bloco do Vídeo | Gancho / Narrativa | Visual / Prova Real |

@@ -18,8 +18,8 @@ Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2*
 | `alphazero-native` / `policy-pure` | Deep Learning Supervisionado (CPU) | Policy Network v3 (32 bins polares + mira target-relative) como *prior* no Double Oracle |
 | `alphastar-pure` | **Transformer GPU Puro (`~1,3 ms` C++ / `~8 ms` JS)** | `ThorvariumAlphaStarNet v2` (424k params, `1,62 MB`, 1,18M jogos em Self-Play `g151`), zero GPU/Python em runtime |
 | `alphastar-search` | **Híbrido H=1 (`1633 Elo` / `1788 Glicko-2`)** | `ThorvariumAlphaStarNet v2` (9 modos de mira preditiva) + busca exata C++17 Double Oracle + NNUE v3 |
-| `alphastar-h2` | **Campeão 100 ms (`~1910+ Elo` Bradley-Terry)** | Transformer C++17 `v3` (`12×20` + Buraco Negro + 64 bins) + **Sequential Halving** + **Classificador de Regime** + **`NNUE v5`** (**`62,5%`** vs baseline v3) |
-| `alphastar-deep` | **Modo Deep Think (`~2298 Elo @ 2s` / `~2509 Elo @ 10s H=3`)** | `alphastar-h2` com escalonamento *anytime*, **Endgame `H=3`/`H=4`**, Time Management adaptativo e lookahead multi-turno |
+| `alphastar-h2` | **Campeão Rápido (`2144 Elo @ 100 ms` / `2346 Elo @ 500 ms`)** | Transformer C++17 `v3` AVX2 4× FMA (`0,29 ms/eval`) + **Sequential Halving** + **Classificador de Regime** + **Mutações Focus-Fire/Strafe** + **`NNUE v5`** |
+| `alphastar-deep` | **Modo Deep Think (`2498 Elo @ 2s` / `2650 Elo @ 5s H=3`)** | `alphastar-h2` com escalonamento *anytime*, **`H=3` a partir de `4s`** (`71,9%` vs `2s`), **Endgame `H=3`/`H=4`** e Time Management adaptativo |
 
 *(Abordagens que atingiram teto claro de Elo ou foram estritamente dominadas — `sm-mcts`, `neuro-es`, `nash-matrix`, `rhea`/`rhea-nash` JS e `nnue` v1 — ficam preservadas em [agents/archive/README.md](agents/archive/README.md). O diário completo de decisões técnicas, benchmarks e análises de batalhas está em [docs/AI_DEVLOG.md](docs/AI_DEVLOG.md).)*
 

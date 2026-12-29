@@ -943,13 +943,63 @@ void sanitize_team_plan(const State& st, int team, TeamPlan& plan) {
 TeamPlan mutate_plan(const State& st, int team, const TeamPlan& base, double sigma_pos, double sigma_aim, Rng& rng) {
   TeamPlan out = base;
   const int base_id = (team == 1) ? 1 : 4;
+  const int opp_base = (team == 1) ? 4 : 1;
+
+  // Coleta inimigos vivos para mutações táticas (focus-fire e strafe perpendicular)
+  int opp_ids[3], n_opp = 0;
+  int weakest_opp = -1;
+  double weakest_hp = 1e18;
+  for (int k = 0; k < 3; ++k) {
+    const Ship& e = st.ships[opp_base + k];
+    if (!e.alive) continue;
+    opp_ids[n_opp++] = opp_base + k;
+    const double eff_hp = e.disabled ? (e.hp + 2000.0) : e.hp;
+    if (eff_hp < weakest_hp) {
+      weakest_hp = eff_hp;
+      weakest_opp = opp_base + k;
+    }
+  }
+
+  // 14% de chance: mutação coordenada de Focus-Fire (concentra mira das naves no alvo de abate)
+  const bool do_focus = (n_opp > 0 && rng.next() < 0.14);
+  int focus_id = weakest_opp;
+  if (do_focus && n_opp > 1 && rng.next() < 0.30) {
+    focus_id = opp_ids[static_cast<int>(rng.next() * n_opp) % n_opp];
+  }
+  const double lead = 0.25 + rng.next() * 0.55;
+
   for (int k = 0; k < 3; ++k) {
     const Ship& s = st.ships[base_id + k];
     if (!s.alive || s.disabled) continue;
-    out.m[k].x += rng.gauss() * sigma_pos;
-    out.m[k].y += rng.gauss() * sigma_pos;
-    out.m[k].tx += rng.gauss() * sigma_aim;
-    out.m[k].ty += rng.gauss() * sigma_aim;
+
+    if (n_opp > 0 && rng.next() < 0.10) {
+      // Strafe perpendicular instantâneo ao inimigo mais próximo (esquiva de torpedo)
+      int near_id = opp_ids[0];
+      double best_d = 1e18;
+      for (int oi = 0; oi < n_opp; ++oi) {
+        const Ship& e = st.ships[opp_ids[oi]];
+        const double d = std::hypot(e.x - s.x, e.y - s.y);
+        if (d < best_d) { best_d = d; near_id = opp_ids[oi]; }
+      }
+      const Ship& e = st.ships[near_id];
+      const double ang = std::atan2(e.y - s.y, e.x - s.x) + ((rng.next() < 0.5) ? (PI * 0.5) : (-PI * 0.5));
+      const double step = s.speed * (0.45 + rng.next() * 0.45);
+      out.m[k].x = s.x + std::cos(ang) * step;
+      out.m[k].y = s.y + std::sin(ang) * step;
+    } else {
+      out.m[k].x += rng.gauss() * sigma_pos;
+      out.m[k].y += rng.gauss() * sigma_pos;
+    }
+
+    if (do_focus && focus_id > 0 && rng.next() < 0.78) {
+      const Ship& tgt = st.ships[focus_id];
+      out.m[k].tx = tgt.x + tgt.prev_dx * lead + rng.gauss() * (sigma_aim * 0.45);
+      out.m[k].ty = tgt.y + tgt.prev_dy * lead + rng.gauss() * (sigma_aim * 0.45);
+    } else {
+      out.m[k].tx += rng.gauss() * sigma_aim;
+      out.m[k].ty += rng.gauss() * sigma_aim;
+    }
+
     if (rng.next() < 0.20) {
       int opts[2], n_opts = 0;
       if (s.arma1 > 0 && (s.arma1 != W_CLOAK || s.can_cloak)) opts[n_opts++] = s.arma1;
