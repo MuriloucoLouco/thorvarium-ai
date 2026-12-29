@@ -70,6 +70,11 @@ def train_gpu_league(
             exploiter_model.load_state_dict(ckpt["exploiter_state"])
         if "exp_opt_state" in ckpt:
             exp_opt.load_state_dict(ckpt["exp_opt_state"])
+        if "ref_state" in ckpt:
+            ref_model.load_state_dict(ckpt["ref_state"])
+        else:
+            ref_model.load_state_dict(model.state_dict())
+        ref_model.eval()
         start_upd = int(ckpt.get("update", 0))
         total_steps = int(ckpt.get("total_steps", 0))
         stage = int(ckpt.get("stage", 0))
@@ -88,7 +93,7 @@ def train_gpu_league(
     initial_steps = total_steps
     params = sum(p.numel() for p in model.parameters())
     print(
-        f"Iniciando ThorvariumAlphaStarNet v3 ({params:,} params, 12x20 obs + Black Hole + 64 move bins + Main/Exploiter League) "
+        f"Iniciando ThorvariumAlphaStarNet v4 ({params:,} params, 12x20 obs + Black Hole + 64 move bins + Coord + KataGo Aux + R-NaD) "
         f"em device={device} (AMP={use_amp}, envs={num_envs}x{rollout_steps}={num_envs*rollout_steps}/upd, limite={minutes} min)"
     )
 
@@ -139,6 +144,7 @@ def train_gpu_league(
                 "opt_state": opt.state_dict(),
                 "exploiter_state": exploiter_model.state_dict(),
                 "exp_opt_state": exp_opt.state_dict(),
+                "ref_state": ref_model.state_dict(),
                 "update": upd_idx,
                 "total_steps": total_steps,
                 "stage": stage,
@@ -252,13 +258,15 @@ def train_gpu_league(
 
                 if t + 3 < T:
                     no_done = (done_buf[t : t + 3].sum(axis=0) < 0.5)
-                    aux_hp_tgt[t] = obs_buf[t + 3, :, :6, 0] * obs_buf[t + 3, :, :6, 5]
+                    # feature 0 = alive, feature 2 = hp / max_hp (intervalo [0, 1])
+                    aux_hp_tgt[t] = obs_buf[t + 3, :, :6, 0] * obs_buf[t + 3, :, :6, 2]
                     aux_hp_mask[t] = no_done.astype(np.float32)
 
                 if t + 1 < T:
                     no_done1 = (done_buf[t] < 0.5)
-                    edx = obs_buf[t + 1, :, 3:6, 16]
-                    edy = obs_buf[t + 1, :, 3:6, 17]
+                    # features 5, 6 em obs[t+1] são (sx - prev_x)/360 e (sy - prev_y)/360 do turno t!
+                    edx = obs_buf[t + 1, :, 3:6, 5]
+                    edy = obs_buf[t + 1, :, 3:6, 6]
                     alive_e = (obs_buf[t + 1, :, 3:6, 0] > 0.5) & ((np.abs(edx) + np.abs(edy)) > 0.02)
                     ang = np.arctan2(edy, edx)
                     sector = np.floor(((ang + np.pi) / (2.0 * np.pi)) * 16.0).astype(np.int64) % 16
@@ -341,6 +349,8 @@ def train_gpu_league(
                     league_gen += 1
                     league_pool.append(_cpu_state_dict(model))
                     exploiter_model.load_state_dict(_cpu_state_dict(model))
+                    ref_model.load_state_dict(_cpu_state_dict(model))
+                    ref_model.eval()
                     pick_league_opponent()
                     save_checkpoint(upd)
                 obs_np = env.reset(opp_mode=min(stage, 3), base_seed=seed_ctr)
