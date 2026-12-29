@@ -476,7 +476,10 @@ if (!isMainThread) {
     if (opts.save) {
       fs.mkdirSync(path.dirname(opts.save), { recursive: true });
       fs.writeFileSync(opts.save, report + '\n', 'utf8');
+      const json_path = opts.save.replace(/\.md$/i, '') + '.matches.json';
+      fs.writeFileSync(json_path, JSON.stringify({ roster, matches: all_matches }, null, 2), 'utf8');
       console.log(`\nRelatorio salvo em: ${opts.save}`);
+      console.log(`Partidas brutas salvas em: ${json_path}`);
     }
   })().catch((err) => {
     console.error(err);

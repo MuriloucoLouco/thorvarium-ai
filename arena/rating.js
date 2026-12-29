@@ -63,27 +63,33 @@ function compute_ratings(agent_names, matches, { anchor_name = 'legacy-dificil',
     h2h_games[j][i] += 1;
   }
 
-  // 1) Elo por máxima verossimilhança (Bradley-Terry iterativo em escala Elo 400)
+  // 1) Elo por máxima verossimilhança (Bradley-Terry via Newton diagonal amortecido em escala Elo 400)
+  // Suavização de Laplace por par jogado (0,5 empate virtual = +0,25 para cada lado) mantém
+  // invictos (100%) finitos e invariantes à escala sem comprimir degraus longos.
   const elo = new Float64Array(N).fill(1000);
-  const K_step = 24;
-  for (let pass = 0; pass < 40; pass += 1) {
-    const grad = new Float64Array(N);
+  const LN10_400 = Math.LN10 / 400;
+  const PAIR_PRIOR_G = 1.0;
+
+  for (let pass = 0; pass < 600; pass += 1) {
+    let max_step = 0;
     for (let i = 0; i < N; i += 1) {
-      for (let j = i + 1; j < N; j += 1) {
+      if (stats[i].games === 0) continue;
+      let grad = 0;
+      let hess = 1e-6;
+      for (let j = 0; j < N; j += 1) {
         const g = h2h_games[i][j];
-        if (g === 0) continue;
-        const expected_i = 1 / (1 + Math.pow(10, (elo[j] - elo[i]) / 400));
-        const diff = h2h_score[i][j] - g * expected_i;
-        grad[i] += diff;
-        grad[j] -= diff;
+        if (g === 0 || i === j) continue;
+        const g_eff = g + PAIR_PRIOR_G;
+        const s_eff = h2h_score[i][j] + 0.5 * PAIR_PRIOR_G;
+        const e_ij = 1 / (1 + Math.pow(10, (elo[j] - elo[i]) / 400));
+        grad += LN10_400 * (s_eff - g_eff * e_ij);
+        hess += LN10_400 * LN10_400 * g_eff * e_ij * (1 - e_ij);
       }
+      const step = Math.max(-150, Math.min(150, (0.75 * grad) / hess));
+      elo[i] += step;
+      if (Math.abs(step) > max_step) max_step = Math.abs(step);
     }
-    const lr = K_step / Math.max(1, Math.sqrt(pass + 1));
-    for (let i = 0; i < N; i += 1) {
-      if (stats[i].games > 0) {
-        elo[i] += (lr * grad[i]) / Math.max(1, Math.sqrt(stats[i].games));
-      }
-    }
+    if (max_step < 1e-4) break;
   }
 
   // Ancora no baseline escolhido (ou média 1000)
