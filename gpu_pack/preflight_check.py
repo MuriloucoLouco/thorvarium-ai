@@ -55,16 +55,29 @@ def main():
     assert torch.isfinite(loss).item(), "Loss NaN/Inf!"
     print(f"[4/5] ThorvariumAlphaStarNet v4 OK ({sum(p.numel() for p in net.parameters()):,} params, Coord + KataGo Aux, sem NaN)")
 
-    # 5. Full train + checkpoint + resume cycle
+    # 5. Full train + Expert Iteration + checkpoint + resume cycle
     with tempfile.TemporaryDirectory() as tmp:
         ckpt = os.path.join(tmp, "test_ckpt.pt")
         csv_p = os.path.join(tmp, "metrics.csv")
-        train_gpu_league(minutes=1.0, max_updates=2, num_envs=16, rollout_steps=16, threads=4, out_ckpt=ckpt, metrics_csv=csv_p, resume=False)
+        exp_p = os.path.join(tmp, "dummy_exp.npz")
+        np.savez_compressed(
+            exp_p,
+            obs=obs2[:16].astype(np.float32),
+            act=act[:16].astype(np.int64),
+            val=np.zeros((16,), dtype=np.float32),
+        )
+        train_gpu_league(
+            minutes=1.0, max_updates=2, num_envs=16, rollout_steps=16, threads=4,
+            out_ckpt=ckpt, metrics_csv=csv_p, resume=False, expert_data=exp_p, expert_weight=0.14,
+        )
         assert os.path.exists(ckpt), "Checkpoint não foi salvo!"
-        train_gpu_league(minutes=1.0, max_updates=1, num_envs=16, rollout_steps=16, threads=4, out_ckpt=ckpt, metrics_csv=csv_p, resume=True)
+        train_gpu_league(
+            minutes=1.0, max_updates=1, num_envs=16, rollout_steps=16, threads=4,
+            out_ckpt=ckpt, metrics_csv=csv_p, resume=True, expert_data=exp_p, expert_weight=0.14,
+        )
         loaded = torch.load(ckpt, map_location="cpu", weights_only=False)
         assert loaded["update"] == 3 and loaded["version"] == 4, f"Checkpoint inesperado: {loaded.keys()}"
-    print("[5/5] Treino + Checkpoint + Resume v4 100% VALIDADO!")
+    print("[5/5] Treino + Expert Iteration + Checkpoint + Resume v5 100% VALIDADO!")
     print("\nALL PREFLIGHT CHECKS PASSED!")
 
 

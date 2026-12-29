@@ -22,7 +22,7 @@ const ROSTER = [
   { id: 'v3-500ms', agent: 'alphastar-h2', budget: 500 },
   { id: 'v3-100ms', agent: 'alphastar-h2', budget: 100 },
   { id: 'v3-pure', agent: 'alphastar-pure', budget: 100, fixed_threads: 1 },
-  { id: 'nnue-v5-100ms', agent: 'nnue-v5-native', budget: 100 },
+  { id: 'nnue-v6-100ms', agent: 'nnue-v6-native', budget: 100 },
   { id: 'hardcore', agent: 'hardcore', budget: 100, fixed_threads: 1 },
   { id: 'legacy-dificil', agent: 'legacy-dificil', budget: 100, fixed_threads: 1 },
 ];
@@ -171,14 +171,14 @@ if (!isMainThread) {
   const stage1 = [
     ...make_pairs('hc_vs_leg', 'hardcore', 'legacy-dificil', 10),
     ...make_pairs('pure_vs_leg', 'v3-pure', 'legacy-dificil', 10),
-    ...make_pairs('nn5_vs_hc', 'nnue-v5-100ms', 'hardcore', 12),
+    ...make_pairs('nn6_vs_hc', 'nnue-v6-100ms', 'hardcore', 12),
     ...make_pairs('pure_vs_hc', 'v3-pure', 'hardcore', 12),
-    ...make_pairs('nn5_vs_pure', 'nnue-v5-100ms', 'v3-pure', 16),
-    ...make_pairs('100_vs_nn5', 'v3-100ms', 'nnue-v5-100ms', 16),
+    ...make_pairs('nn6_vs_pure', 'nnue-v6-100ms', 'v3-pure', 16),
+    ...make_pairs('100_vs_nn6', 'v3-100ms', 'nnue-v6-100ms', 16),
     ...make_pairs('100_vs_pure', 'v3-100ms', 'v3-pure', 12),
     ...make_pairs('500_vs_100', 'v3-500ms', 'v3-100ms', 20),
     ...make_pairs('bh_500_vs_100', 'v3-500ms', 'v3-100ms', 12, { ladder: false, forced_scenario: 2 }),
-    ...make_pairs('bh_100_vs_nn5', 'v3-100ms', 'nnue-v5-100ms', 10, { ladder: false, forced_scenario: 2 }),
+    ...make_pairs('bh_100_vs_nn6', 'v3-100ms', 'nnue-v6-100ms', 10, { ladder: false, forced_scenario: 2 }),
   ];
   const stage2 = [
     ...make_pairs('2s_vs_500', 'v3-2000ms', 'v3-500ms', 16),
@@ -264,10 +264,10 @@ if (!isMainThread) {
       ['2s_vs_500', 'v3-2000ms', 'v3-500ms', '2000ms vs 500ms'],
       ['2s_vs_100', 'v3-2000ms', 'v3-100ms', '2000ms vs 100ms'],
       ['500_vs_100', 'v3-500ms', 'v3-100ms', '500ms vs 100ms'],
-      ['100_vs_nn5', 'v3-100ms', 'nnue-v5-100ms', '100ms vs nnue-v5'],
-      ['nn5_vs_pure', 'nnue-v5-100ms', 'v3-pure', 'nnue-v5 vs v3-pure'],
+      ['100_vs_nn6', 'v3-100ms', 'nnue-v6-100ms', '100ms vs nnue-v6'],
+      ['nn6_vs_pure', 'nnue-v6-100ms', 'v3-pure', 'nnue-v6 vs v3-pure'],
       ['bh_500_vs_100', 'v3-500ms', 'v3-100ms', '[Buraco Negro] 500ms vs 100ms'],
-      ['bh_100_vs_nn5', 'v3-100ms', 'nnue-v5-100ms', '[Buraco Negro] 100ms vs nnue-v5'],
+      ['bh_100_vs_nn6', 'v3-100ms', 'nnue-v6-100ms', '[Buraco Negro] 100ms vs nnue-v6'],
     ];
 
     const lines = [

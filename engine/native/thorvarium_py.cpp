@@ -76,7 +76,10 @@ static constexpr double GRAN_EXP_SCALES[11] = {
 };
 static constexpr AABB AUTODESTRUCT_BOUNDS = {-48.5, 48.5, -48.5, 48.5};
 static constexpr AABB EMP_BOUNDS = {-50.5, 69.65, -61.2, 58.95};
-static constexpr AABB BH_BOUNDS = {-29.5, 29.5, -29.5, 29.5};
+static constexpr AABB BH_BOUNDS = {
+  4.0002593994140625, 64.00001525878906,
+  4.0002593994140625, 64.00018310546875
+};
 struct AstFrameSpec { double sx, sy, tx, ty; };
 static constexpr AstFrameSpec AST_FRAMES[6] = {
   {1.0, 1.0, 16.05, 17.1}, {1.0, 1.0, 16.05, 17.1},
@@ -386,13 +389,19 @@ struct VecPool {
   std::vector<EnvSlot> envs;
 };
 
-static const int PRESET_LOADOUTS[6][3][3] = {
+static const int PRESET_LOADOUTS[10][3][3] = {
+  // 0..5: Meta competitivo padrão (75% de peso)
   {{4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}},
   {{4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_SHIELD}},
   {{2, W_EMP, W_TORPEDO}, {3, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_SHIELD}},
   {{2, W_CLOAK, W_TORPEDO}, {3, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}},
   {{3, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_SHIELD}},
   {{5, W_LASER, W_GRENADE}, {5, W_LASER, W_GRENADE}, {5, W_LASER, W_GRENADE}},
+  // 6..9: Generalização (M1 kiting/EMP, Torpedo Triplo, Autodestruição e Davi vs Golias)
+  {{1, W_EMP, W_LASER}, {2, W_CLOAK, W_TORPEDO}, {3, W_TORPEDO, W_GRENADE}},
+  {{3, W_TRIPLE_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}, {4, W_TRIPLE_TORPEDO, W_SHIELD}},
+  {{1, W_LASER, W_EMP}, {1, W_LASER, W_EMP}, {1, W_LASER, W_EMP}},
+  {{2, W_EMP, W_AUTODESTRUCT}, {4, W_TORPEDO, W_GRENADE}, {5, W_GRENADE, W_SHIELD}},
 };
 
 static constexpr double SPAWN_X[7] = {0, ARENA_MIN_X + 61, ARENA_MIN_X, ARENA_MIN_X, ARENA_MAX_X - 61, ARENA_MAX_X, ARENA_MAX_X};
@@ -419,12 +428,16 @@ void reset_env_slot(EnvSlot& slot, uint32_t seed, int opp_mode, int team) {
     }
   } else if (st.cenario == 2) {
     st.has_bh = true;
-    st.bh_x = slot.rng.rand_int(180, 500);
-    st.bh_y = slot.rng.rand_int(140, 390);
+    st.bh_x = slot.rng.rand_int(145, 465);
+    st.bh_y = slot.rng.rand_int(105, 355);
     st.bh_aabb = {st.bh_x + BH_BOUNDS.xmin, st.bh_x + BH_BOUNDS.xmax, st.bh_y + BH_BOUNDS.ymin, st.bh_y + BH_BOUNDS.ymax};
   }
-  const int l1 = slot.rng.rand_int(0, 5);
-  const int l2 = (opp_mode >= 3 && slot.rng.next() < 0.40) ? 5 : slot.rng.rand_int(0, 5);
+  auto pick_loadout = [&](bool allow_m5_bias) {
+    if (allow_m5_bias && slot.rng.next() < 0.35) return 5;
+    return (slot.rng.next() < 0.78) ? slot.rng.rand_int(0, 5) : slot.rng.rand_int(6, 9);
+  };
+  const int l1 = pick_loadout(false);
+  const int l2 = pick_loadout(opp_mode >= 3);
   for (int i = 1; i <= 6; ++i) {
     const int tm = (i <= 3) ? 1 : 2;
     const int idx = (i - 1) % 3;
@@ -500,12 +513,14 @@ void write_obs_12x20(const EnvSlot& slot, float* out) {
       p[15] = r_norm;
     }
   } else if (st.cenario == 2 && st.has_bh) {
-    // 12th token (index 11): Black Hole hazard
+    // 12th token (index 11): centro exato da hitbox do Buraco Negro (100% alinhado com alphastar_cpp.hpp!)
     float* p = out + 11 * OBS_FEAT_DIM;
+    const double bx = (st.bh_aabb.xmin + st.bh_aabb.xmax) * 0.5;
+    const double by = (st.bh_aabb.ymin + st.bh_aabb.ymax) * 0.5;
     p[0] = 1.0f;
     p[1] = 0.5f; // distinct entity type for black hole
-    p[3] = static_cast<float>(((st.bh_x - cx) / hw) * flip);
-    p[4] = static_cast<float>(((st.bh_y - cy) / hh) * flip);
+    p[3] = static_cast<float>(((bx - cx) / hw) * flip);
+    p[4] = static_cast<float>(((by - cy) / hh) * flip);
     p[15] = r_norm;
   }
 }
@@ -713,6 +728,9 @@ THORPY_API void vec_step(
     if (done) {
       if ((tm == 1 && slot.st.outcome == 1) || (tm == 2 && slot.st.outcome == 2)) { reward += 1.0f; win = 1; }
       else if ((tm == 1 && slot.st.outcome == 2) || (tm == 2 && slot.st.outcome == 1)) { reward -= 1.0f; win = -1; }
+      else if (slot.st.outcome == 0) {
+        reward += std::clamp(static_cast<float>((hp_own_1 - hp_opp_1) / 2400.0), -0.45f, 0.45f);
+      }
       thorpy::reset_env_slot(slot, next_seed_base + static_cast<uint32_t>(i) * 31u, opp_mode, (tm == 1) ? 2 : 1);
     }
 
@@ -764,6 +782,9 @@ THORPY_API void vec_step_selfplay(
     if (done) {
       if ((tm == 1 && slot.st.outcome == 1) || (tm == 2 && slot.st.outcome == 2)) { reward += 1.0f; win = 1; }
       else if ((tm == 1 && slot.st.outcome == 2) || (tm == 2 && slot.st.outcome == 1)) { reward -= 1.0f; win = -1; }
+      else if (slot.st.outcome == 0) {
+        reward += std::clamp(static_cast<float>((hp_own_1 - hp_opp_1) / 2400.0), -0.45f, 0.45f);
+      }
       thorpy::reset_env_slot(slot, next_seed_base + static_cast<uint32_t>(i) * 31u, 3, (tm == 1) ? 2 : 1);
     }
 

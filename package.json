@@ -21,6 +21,7 @@
     "train:nnue:v2": "node agents/hybrid/nnue_v2_trainer.js",
     "train:nnue:v3": "node agents/hybrid/nnue_v3_trainer.js",
     "collect:policy": "node agents/rl/collect_policy_data.js",
+    "collect:expert": "node agents/rl/collect_search_expert.js && PYTHONPATH=. .venv/bin/python gpu_pack/pack_expert_npz.py",
     "train:policy": ".venv/bin/python agents/rl/train_policy.py",
     "distill:hardcore": "node agents/distill/distill_hardcore.js",
     "bridge": "node protocol/ffdk_bridge.js"

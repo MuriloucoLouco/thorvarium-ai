@@ -19,8 +19,8 @@ Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2*
 | `alphazero-native` / `policy-pure` | Deep Learning Supervisionado (CPU) | Policy Network v3 (32 bins polares + mira target-relative) como *prior* no Double Oracle |
 | `alphastar-pure` | **Transformer GPU Puro (`~1,3 ms` C++ / `~8 ms` JS)** | `ThorvariumAlphaStarNet v2` (424k params, `1,62 MB`, 1,18M jogos em Self-Play `g151`), zero GPU/Python em runtime |
 | `alphastar-search` | **Híbrido H=1 (`1633 Elo` / `1788 Glicko-2`)** | `ThorvariumAlphaStarNet v2` (9 modos de mira preditiva) + busca exata C++17 Double Oracle + NNUE v3 |
-| `alphastar-h2` | **Campeão Rápido (`2071 Elo @ 100 ms` / `2246 Elo @ 500 ms`)** | Transformer C++17 `v3` AVX2 4× FMA (`0,29 ms/eval`) + **Sequential Halving** + **Classificador de Regime** + **Mutações Focus-Fire/Strafe** + **`NNUE v5`** |
-| `alphastar-deep` | **Modo Deep Think (`2384 Elo` / `2445 ± 118` Glicko-2 @ `2s`)** | `alphastar-h2` com escalonamento *anytime* (`87,5%` vs `100 ms`, `71,9%` vs `500 ms`), **Endgame `H=3`/`H=4`** e Time Management adaptativo |
+| `alphastar-h2` | **Campeão Rápido (`2122 Elo @ 100 ms` / `2398 Elo @ 500 ms`)** | Transformer C++17 `v3` **Batch Duplo AVX2 2×4 FMA** (`+45%` Stage 2) + **CFR+/RM+** + **Calibração `H=1→H=2`** + **Classificador de Regime** + **`NNUE v6`** |
+| `alphastar-deep` | **Campeão Deep Think (`2542 Elo @ 2s` / `2638 Elo @ 5s H=3`)** | `alphastar-h2` com escalonamento *anytime* (`93,8%` vs `100 ms`, `68,8%` vs `500 ms`), **`H=3` seletivo no suporte Mini-Nash (`62,5%` vs `2s`)**, **Endgame `H=4`** e Time Management adaptativo |
 
 *(Abordagens que atingiram teto claro de Elo ou foram estritamente dominadas — `sm-mcts`, `neuro-es`, `nash-matrix`, `rhea`/`rhea-nash` JS e `nnue` v1 — ficam preservadas em [agents/archive/README.md](agents/archive/README.md). O diário cronológico está em [docs/AI_DEVLOG.md](docs/AI_DEVLOG.md) e o caderno completo de pesquisa, ablações positivas/negativas e lições aprendidas está em [docs/RESEARCH_AND_ABLATIONS.md](docs/RESEARCH_AND_ABLATIONS.md).)*
 
@@ -58,12 +58,13 @@ node agents/hybrid/nnue_v5_distill.js
 node agents/hybrid/nnue_v6_distill.js
 npm run distill:hardcore
 
-# Deep Learning / RL (Python + PyTorch em .venv; GPU-ready via CUDA/CPU)
+# Deep Learning / RL (Python + PyTorch em .venv; GPU-ready via CUDA/CPU + Expert Iteration)
 npm run collect:policy -- 400 35
+npm run collect:expert
 npm run train:policy -- --epochs 45
 npm run preflight:gpu
-npm run train:gpu -- --minutes 45 --num-envs 64 --rollout-steps 64 --threads 8
-PYTHONPATH=. .venv/bin/python agents/rl/export_alphastar.py models/alphastar_v1.pt
+npm run train:gpu -- --minutes 180 --num-envs 64 --rollout-steps 64 --threads 8 --resume --out models/alphastar_v4.pt
+PYTHONPATH=. .venv/bin/python agents/rl/export_alphastar.py models/alphastar_v4.pt
 
 # Torneio round-robin paralelo com partidas espelhadas (Elo + Glicko-2 + Nash Matrix)
 npm run tournament -- --pairs 6 --budget 50

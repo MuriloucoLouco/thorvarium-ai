@@ -83,6 +83,39 @@ Em 436 partidas em escada conectada (`scripts/bench_v3_eval.js`), o `v3` (870k p
   - *Hill-climbing nave-a-nave no Stage 1 sobre `H=1` NNUE:* neutro/negativo (`51,0%` em `100 ms`, `45,8%` em `500 ms`) — refinar demais sobre `H=1` faz *overfitting* no avaliador raso.
   - *`NNUE v7` alargada (`80→192→96→1`, 34k params):* perdeu para a `NNUE v6` (`80→128→64→1`) por **`40,0%` (`-70 Elo`)** standalone e **`45,0%` (`-35 Elo`)** no `alphastar-h2` (`val_mse` pior `0,1359` vs `0,1109` + 1,8× mais lenta por eval). **`NNUE v6` (`128×64` + AVX2) permanece como campeã.**
 
+### 2.7 Batch Duplo AVX2 2×4 FMA (`+45%` Stage 2) + CFR+/RM+ + Calibração `H=1→H=2` + `H=3` Seletivo → **2638 Elo em CPU**
+Para quebrar o platô de `5000 ms H=3` (`2389 Elo`, `53,6%` vs `2s`) e acelerar todos os orçamentos na CPU sem nenhuma heurística arriscada, implementamos 4 melhorias ortogonais e validamos em A/B amplo (`352` jogos) + escada oficial (`360` jogos, `results/bench_accurate_v6_avx2.md`):
+
+1. **Batch Duplo (`forward_state_pair`) + Kernel AVX2 2×4 FMA explícito (`engine/native/alphastar_cpp.hpp`):**
+   - No Stage 2, toda posição avalia `(sim, team)` e `(sim, enemy_team)` em par. Compactar apenas os tokens ativos das duas perspectivas em um único buffer denso (eliminando 100% do padding e naves mortas) com kernel `_mm256_fmadd_ps` `2×4` reutiliza os `3,35 MB` de pesos do Transformer uma única vez na cache L2/L3.
+   - **Resultado medido:** forward isolado `+24,5%` mais rápido (`0,353 → 0,283 ms`) e **Stage 2 `+44,7%` mais rápido** (`204 → 142 ms` para 544 evals neurais), liberando `+95 ms` extras para evolução de planos no Stage 1 em `500 ms` e `~1s` extra em `5s`.
+2. **CFR+ / Regret Matching+ + Calibração `H=1→H=2` em `>= 350 ms` (`tactical_eval.js` + `thorvarium_native.cpp`):**
+   - Com Mini-Nash `2×2`/`3×3` no Turno 2 (`t2_samples >= 2`), usar **CFR+ com peso linear `t`** + poda de cauda `< 6%` + calibração por coluna `col_delta` nas linhas podadas (mantendo **todas** as linhas diversas na matriz de Nash!) rendeu **`+43 Elo` (`146V–27E–111D`, `56,2%`)** em `284` partidas espelhadas de `500 ms` (e **`+47 Elo`** nos `120` jogos finais).
+3. **Alinhamento exato do centro da hitbox do Buraco Negro (`bh_aabb`) em `encode_obs` (`alphastar_cpp.hpp` + `alphastar_net.js`):**
+   - Corrigiu o deslocamento de `34 px` entre a inferência e o centro real da hitbox `[+4, +64]`: **`+23 Elo`** na rede pura (`300g`) e **`+49 Elo`** (`104V–20E–76D`, `57,0%`) em `200` jogos de busca `H=2` no Buraco Negro.
+4. **Expansão `H=3` seletiva no suporte ativo do Mini-Nash de Turno 2 (`>= 3500 ms` global, `>= 1200 ms` Endgame):**
+   - Em vez de expandir `H=3` em todas as `R×R` subcélulas do Turno 2, resolve primeiro o Mini-Nash `H=2` e expande `H=3` apenas nos pares `(a, b)` com probabilidade `rp[a]·cp[b] >= 0,12`, calibrando os não-expandidos por `mean_h3_d` (~65% menos forwards `H=3`).
+
+**Nova Escada Oficial de Alta Precisão (`360` partidas, `results/bench_accurate_v6_avx2.md`, âncora `legacy-dificil = 1000`):**
+
+| # | Agente | Elo Anterior | **Elo Atual** | **Glicko-2 (±2RD)** | `ΔElo` | Confronto Direto Atual |
+| :-: | :--- | ---: | ---: | ---: | ---: | :--- |
+| 1 | **`v3-5000ms-H3`** | `2389` | **`2638`** | **2712 ± 160** | **`+249`** | **`17–1–10` (`62,5%`, `+89`)** vs `2s` \| **`12–3–1` (`84,4%`)** vs `500ms` |
+| 2 | **`v3-2000ms`** | `2384` | **`2542`** | **2588 ± 122** | **`+158`** | **`20–4–8` (`68,8%`, `+137`)** vs `500ms` \| **`22–1–1` (`93,8%`)** vs `100ms` |
+| 3 | **`v3-500ms`** | `2246` | **`2398`** | **2399 ± 120** | **`+152`** | **`31–5–4` (`83,8%`, `+285`)** vs `100ms` |
+| 4 | **`v3-100ms`** | `2071` | **`2122`** | **2114 ± 116** | **`+51`** | **`26–3–3` (`85,9%`, `+314`)** vs `nnue-v6` |
+| 5 | `v3-pure` | `1726` | `1745` | `1769 ± 122` | `+19` | Rede pura (`1,0 ms/turno`) |
+| 6 | `nnue-v6-100ms` | — | `1718` | `1700 ± 122` | — | `31,3%` vs `v3-pure` na escada completa |
+| 7 | `hardcore` | `1490` | `1485` | `1429 ± 146` | `-5` | Bot JS leve (âncora estável) |
+| 8 | `legacy-dificil` | `1000` | `1000` | `783 ± 264` | `0` | Âncora fixa |
+
+- **Bloco Buraco Negro (Cenário 2):** `500 ms` vs `100 ms` = **`16–3–5` (`72,9%`, `+172`)** | `100 ms` vs `nnue-v6` = **`18–1–1` (`92,5%`, `+436`)**!
+
+**Ablações negativas dessa rodada (revertidas pela regra de ouro):**
+- *Heurística manual de cobertura LoS em Asteroides (`±22` por par nave-inimigo em `evaluate_state_cpp` + override de arma em `mutate_plan`):* perdeu **`-26 Elo`** (`46,3%` em `268` partidas de Asteroides) — distorcia a escala da `NNUE v6` e levava naves a se esconder atrás de rochas em vez de punir alvos expostos.
+- *Amputar linhas podadas do Sequential Halving (`returned_rows = survive_k`):* perdeu **`-17` a `-22 Elo`** (`47,5%` em `100 ms`, `46,9%` em `500 ms`) — em jogos simultâneos, remover 45% das linhas diversas destrói a mistura defensiva de Nash; a solução vencedora foi **manter todas as linhas** e apenas calibrar a escala `H=1→H=2` por coluna (`col_delta`).
+- *Alterar o centro do token de Asteroide em `encode_obs` para os pesos já treinados da `v3`:* perdeu `-66 Elo` em `100 ms` (fora da distribuição `[110..520]` vista no treino GPU). Mantido apenas o alinhamento do Buraco Negro (`+49 Elo`).
+
 ---
 
 ## 3. O que DEU ERRADO (Ablações Negativas, Armadilhas e Bugs Descobertos)
@@ -140,12 +173,14 @@ Para testar se a IA realmente generaliza para loadouts arbitrários escolhidos p
 
 ---
 
-## 5. Próximas Fronteiras (Sem GPU e Com GPU)
+## 5. Próximas Fronteiras (CPU & `gpu_pack v5` pronto para GPU)
 
-### Em CPU (próximos experimentos possíveis)
-1. **Validar `H=3` já em `2000 ms`** (agora que o forward leva `0,29 ms` e Sequential Halving poda ~45% das linhas).
-2. **Testar `10s (H=3/H=4)` sobre o novo `5s`** para mapear se a curva log-linear passa dos **2600+ Elo** na CPU.
-3. **Destilação `NNUE v6` via *Expert Iteration* de busca (`500 ms`):** hoje a `NNUE v5` foi destilada de partidas da rede pura `v3`; destilar direto de estados avaliados pela busca `H=2` pode dar mais +30–50 Elo em `100 ms`.
+### Em CPU (teto já elevado para **`2638 Elo`** em `5s H=3`!)
+- O motor C++17 atingiu **`2398 Elo` em `500 ms`**, **`2542 Elo` em `2s`** e **`2638 Elo` (`2712 ± 160` Glicko-2) em `5s H=3`** usando a rede `v3` (`25M` steps).
+- O próximo salto acima de **`2750–2900+ Elo`** depende agora da nova geração neural treinada em GPU com **Expert Iteration**.
 
-### Em GPU (`--resume` do `alphastar_v4.pt`)
-- Continuar o treino do **`ThorvariumAlphaStarNet v4`** via `--resume` de `18,96M` (`g223`) até **`35–40M` steps** (com runtime C++/JS e `npm run bench:v4` já prontos para validação imediata).
+### Em GPU (`gpu_pack v5` — pronto para `--resume` de `alphastar_v4.pt`!)
+Preparamos e validamos integralmente o pacote **`gpu_pack v5`** (testado em `--resume` real sobre `alphastar_v4.pt`, `preflight 5/5` aprovado):
+1. **Buffer Expert Iteration gerado em CPU (`gpu_pack/expert_search_buffer.npz`, `1,25 MB`):** `15.930` transições coletadas de `800` partidas reais da busca `alphastar-h2 @ 360 ms` (`~2280+ Elo`), com inversão exata para `(move_bin_64, tgt_3, wep_2, aim_9)` e retorno descontado `G_t` na escala exata do PPO.
+2. **Correções de paridade em `engine/native/thorvarium_py.cpp`:** hitbox exata do Buraco Negro (`[+4, +64]` alinhada ao centro do token 11), `10` loadouts diversificados (incluindo `M1`, `Torpedo Triplo` e `Autodestruição`) e tie-breaker suave por HP em timeout (`round > 35`).
+3. **Treino estável até `50M–60M` steps (`gpu_pack/train_gpu_league.py`):** Cosine LR schedule (`--lr 2.5e-4 --lr-min 6e-5`), perda mista PPO + R-NaD + KataGo Aux + Expert Iteration (`--expert-weight 0.14` com decaimento suave) e métricas completas (`aux_hp`, `aux_opp`, `aux_len`, `exp_loss`, `lr`) no CSV.

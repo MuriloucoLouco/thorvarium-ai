@@ -1,6 +1,7 @@
 import argparse
 import copy
 import csv
+import math
 import os
 import random
 import time
@@ -16,6 +17,7 @@ STAGE_NAMES = {0: "facil", 1: "medio", 2: "dificil", 3: "meta_m5_mix", 4: "selfp
 MAX_LEAGUE_POOL = 12
 MAX_EXPLOITER_POOL = 6
 OBS_FEAT_DIM = 20
+DEFAULT_EXPERT_NPZ = os.path.join(os.path.dirname(__file__), "expert_search_buffer.npz")
 
 
 def _cpu_state_dict(model: nn.Module):
@@ -29,9 +31,13 @@ def train_gpu_league(
     rollout_steps: int = 64,
     threads: int = 8,
     lr: float = 3e-4,
+    lr_min: float = 8e-5,
+    target_steps: int = 60_000_000,
     out_ckpt: str = "models/alphastar_v1.pt",
     metrics_csv: str = "gpu_pack/training_metrics.csv",
     resume: bool = False,
+    expert_data: str | None = None,
+    expert_weight: float = 0.14,
 ):
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_amp = device.type == "cuda"
@@ -90,11 +96,26 @@ def train_gpu_league(
             f"(league={len(league_pool)}, exploiters={len(exploiter_pool)})"
         )
 
+    # Carrega buffer opcional de Expert Iteration (estados/ações coletados da busca C++ H=2 ~2250+ Elo)
+    exp_obs_t = None
+    exp_act_t = None
+    exp_val_t = None
+    exp_count = 0
+    exp_path = expert_data if expert_data is not None else (DEFAULT_EXPERT_NPZ if os.path.exists(DEFAULT_EXPERT_NPZ) else "")
+    if exp_path and os.path.exists(exp_path) and expert_weight > 0.0:
+        npz = np.load(exp_path)
+        exp_obs_t = torch.from_numpy(npz["obs"].astype(np.float32)).to(device)
+        exp_act_t = torch.from_numpy(npz["act"].astype(np.int64)).to(device)
+        exp_val_t = torch.from_numpy(npz["val"].astype(np.float32)).to(device)
+        exp_count = int(exp_obs_t.shape[0])
+        print(f"[EXPERT ITERATION] Carregado {exp_count:,} transições de busca C++ H=2 de {exp_path} (peso={expert_weight:.2f})")
+
     initial_steps = total_steps
     params = sum(p.numel() for p in model.parameters())
     print(
-        f"Iniciando ThorvariumAlphaStarNet v4 ({params:,} params, 12x20 obs + Black Hole + 64 move bins + Coord + KataGo Aux + R-NaD) "
-        f"em device={device} (AMP={use_amp}, envs={num_envs}x{rollout_steps}={num_envs*rollout_steps}/upd, limite={minutes} min)"
+        f"Iniciando ThorvariumAlphaStarNet v4/v5 ({params:,} params, 12x20 obs + Black Hole exato + 64 move bins + Coord + KataGo Aux + R-NaD"
+        + (f" + ExpertIter({exp_count:,})" if exp_count > 0 else "")
+        + f") em device={device} (AMP={use_amp}, envs={num_envs}x{rollout_steps}={num_envs*rollout_steps}/upd, limite={minutes} min)"
     )
 
     env = NativeVecThorvariumEnv(num_envs=num_envs, threads=threads)
@@ -108,7 +129,11 @@ def train_gpu_league(
     csv_f = open(metrics_csv, "a" if resume else "w", newline="", encoding="utf-8")
     writer = csv.writer(csv_f)
     if write_header:
-        writer.writerow(["update", "steps", "elapsed_s", "steps_per_s", "stage", "league_gen", "episodes", "winrate", "avg_rew", "loss", "kl", "entropy"])
+        writer.writerow([
+            "update", "steps", "elapsed_s", "steps_per_s", "stage", "league_gen",
+            "episodes", "winrate", "avg_rew", "loss", "kl", "entropy",
+            "aux_hp", "aux_opp", "aux_len", "exp_loss", "lr",
+        ])
 
     seed_ctr = 1000 + start_upd * 100
     obs_np = env.reset(opp_mode=min(stage, 3), base_seed=seed_ctr)
@@ -286,9 +311,20 @@ def train_gpu_league(
             b_aux_len = torch.from_numpy(aux_len_tgt.reshape(B)).to(device, non_blocking=True)
             b_aux_len_m = torch.from_numpy(aux_len_mask.reshape(B)).to(device, non_blocking=True)
 
+            # Cosine LR schedule suave até target_steps (estabiliza liga longa 35M-60M steps!)
+            prog = min(1.0, total_steps / max(1.0, float(target_steps)))
+            cur_lr = lr_min + 0.5 * (lr - lr_min) * (1.0 + math.cos(math.pi * prog))
+            if not is_exploiter_turn:
+                for pg in opt.param_groups:
+                    pg["lr"] = cur_lr
+            # Decai suavemente o peso do Expert Iteration ao longo dos steps para permitir que o Self-Play supere a busca!
+            eff_exp_w = expert_weight * max(0.35, 1.0 - 0.65 * prog) if (exp_count > 0 and not is_exploiter_turn and stage >= 3) else 0.0
+
             active_model.train()
             mb_size = 512 if device.type == "cuda" else 256
+            exp_mb = min(128, exp_count) if eff_exp_w > 0.0 else 0
             last_loss, last_kl, last_ent = 0.0, 0.0, 0.0
+            last_hp, last_opp, last_len, last_exp = 0.0, 0.0, 0.0, 0.0
             for _ in range(4):
                 perm = torch.randperm(B, device=device)
                 for start in range(0, B, mb_size):
@@ -306,6 +342,17 @@ def train_gpu_league(
                         opp_loss = (opp_ce * b_aux_opp_m[idx]).sum() / b_aux_opp_m[idx].sum().clamp(min=1.0)
                         len_loss = (((p_len - b_aux_len[idx]) ** 2) * b_aux_len_m[idx]).sum() / b_aux_len_m[idx].sum().clamp(min=1.0)
                         loss = ppo_loss + 0.15 * hp_loss + 0.08 * opp_loss + 0.05 * len_loss
+
+                        exp_loss_val = 0.0
+                        if exp_mb > 0:
+                            eidx = torch.randint(0, exp_count, (exp_mb,), device=device)
+                            e_lp, _, e_v = active_model.evaluate(exp_obs_t[eidx], exp_act_t[eidx], return_aux=False)
+                            # Autoregressive BC + Search-Value distillation da busca C++ H=2 (~2250+ Elo)
+                            e_pol_loss = -e_lp.mean() / 3.0
+                            e_val_loss = ((e_v - exp_val_t[eidx]) ** 2).mean()
+                            exp_loss = 0.35 * e_pol_loss + 0.65 * e_val_loss
+                            loss = loss + eff_exp_w * exp_loss
+                            exp_loss_val = float(exp_loss.item())
                     active_opt.zero_grad(set_to_none=True)
                     if scaler.is_enabled():
                         scaler.scale(loss).backward()
@@ -320,6 +367,10 @@ def train_gpu_league(
                     last_loss = float(loss.item())
                     last_kl = float(((ratio - 1.0) - log_ratio).mean().item())
                     last_ent = float(ent.mean().item())
+                    last_hp = float(hp_loss.item())
+                    last_opp = float(opp_loss.item())
+                    last_len = float(len_loss.item())
+                    last_exp = exp_loss_val
 
             elapsed = time.time() - t0
             sps = int((total_steps - initial_steps) / max(0.01, elapsed))
@@ -329,13 +380,16 @@ def train_gpu_league(
                 upd, total_steps, round(elapsed, 1), sps, role_tag, league_gen,
                 upd_eps, round(wr, 2), round(float(rew_buf.mean()), 4),
                 round(last_loss, 4), round(last_kl, 4), round(last_ent, 3),
+                round(last_hp, 4), round(last_opp, 4), round(last_len, 4), round(last_exp, 4), round(cur_lr, 6),
             ])
             csv_f.flush()
 
             if upd == 1 or upd % 5 == 0 or upd == start_upd + max_updates:
+                exp_str = f" exp={last_exp:.2f}" if exp_mb > 0 else ""
                 print(
-                    f"[AlphaStar-v4 upd {upd} | {role_tag}] steps={total_steps:,} ({sps:,}/s) "
-                    f"eps={upd_eps} winrate={wr:.1f}% loss={last_loss:.3f} kl={last_kl:.4f} ent={last_ent:.2f} elapsed={elapsed:.1f}s"
+                    f"[AlphaStar-v5 upd {upd} | {role_tag}] steps={total_steps:,} ({sps:,}/s) "
+                    f"eps={upd_eps} winrate={wr:.1f}% loss={last_loss:.3f} kl={last_kl:.4f} ent={last_ent:.2f} "
+                    f"aux(hp={last_hp:.3f},opp={last_opp:.2f},len={last_len:.3f}){exp_str} lr={cur_lr:.1e} elapsed={elapsed:.1f}s"
                 )
             if stage == 4 and not is_exploiter_turn and (upd % 20 == 0):
                 ref_model.load_state_dict(_cpu_state_dict(model))
@@ -398,8 +452,12 @@ if __name__ == "__main__":
     p.add_argument("--rollout-steps", type=int, default=64)
     p.add_argument("--threads", type=int, default=8)
     p.add_argument("--lr", type=float, default=3e-4)
-    p.add_argument("--out", default="models/alphastar_v1.pt")
+    p.add_argument("--lr-min", type=float, default=8e-5)
+    p.add_argument("--target-steps", type=int, default=60_000_000)
+    p.add_argument("--out", default="models/alphastar_v4.pt")
     p.add_argument("--resume", action="store_true")
+    p.add_argument("--expert-data", default=None, help="Caminho para expert_search_buffer.npz (auto-detecta se existir em gpu_pack/)")
+    p.add_argument("--expert-weight", type=float, default=0.14)
     args = p.parse_args()
     train_gpu_league(
         minutes=args.minutes,
@@ -408,6 +466,10 @@ if __name__ == "__main__":
         rollout_steps=args.rollout_steps,
         threads=args.threads,
         lr=args.lr,
+        lr_min=args.lr_min,
+        target_steps=args.target_steps,
         out_ckpt=args.out,
         resume=args.resume,
+        expert_data=args.expert_data,
+        expert_weight=args.expert_weight,
     )
