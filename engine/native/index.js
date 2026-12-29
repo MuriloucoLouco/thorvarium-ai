@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const ADDON_PATH = path.join(__dirname, 'thorvarium_native.node');
-const STATE_DOUBLES = 163;
+const STATE_DOUBLES = 187;
 const MOVE_DOUBLES = 7;
 
 let native = null;
@@ -76,6 +76,16 @@ function pack_engine_state(eng) {
     buf[off] = asts[k].x;
     buf[off + 1] = asts[k].y;
     buf[off + 2] = asts[k].frame || 1;
+  }
+
+  for (let i = 1; i <= 6; i += 1) {
+    const s = eng.ships.get(i);
+    if (!s) continue;
+    const off = 163 + (i - 1) * 4;
+    buf[off] = s.prev_dx || 0;
+    buf[off + 1] = s.prev_dy || 0;
+    buf[off + 2] = s.prev_hp !== undefined ? s.prev_hp : s.hp;
+    buf[off + 3] = s.last_arma || 0;
   }
 
   return buf;

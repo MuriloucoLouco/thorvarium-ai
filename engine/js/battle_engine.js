@@ -122,6 +122,9 @@ class BattleEngine {
           y: spawn.y,
           prev_x: spawn.x,
           prev_y: spawn.y,
+          prev_dx: 0,
+          prev_dy: 0,
+          prev_hp: model.max_hp,
           rotation: spawn.rotation,
           alive: true,
           exploding_ticks: 0,
@@ -240,6 +243,9 @@ class BattleEngine {
     for (let i = 1; i <= TOTAL_SHIPS; i += 1) {
       const ship = this.ships.get(i);
       if (!ship || !ship.alive) continue;
+      ship.prev_dx = ship.x - ship.prev_x;
+      ship.prev_dy = ship.y - ship.prev_y;
+      ship.prev_hp = ship.hp;
       ship.prev_x = ship.x;
       ship.prev_y = ship.y;
 

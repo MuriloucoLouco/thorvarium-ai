@@ -7,53 +7,112 @@
 
 namespace thor {
 
-// Exact flat Float32 layout of models/alphastar_v1.bin (424,239 floats)
+// Supports both ThorvariumAlphaStarNet v2 (12x16, d=128, L=3, 32 move bins, 424,239 floats)
+// and v3 (12x20 + Black Hole + temporal features, d=160, L=4, 64 move bins, 870,639 floats).
 struct AlphaStarNetCPP {
   static constexpr int S = 12;
-  static constexpr int IN_DIM = 16;
-  static constexpr int D = 128;
-  static constexpr int N_HEADS = 4;
-  static constexpr int HEAD_DIM = 32;
-  static constexpr int FF_DIM = 256;
-  static constexpr int N_LAYERS = 3;
-  static constexpr int EXPECTED_LEN = 424239;
-
-  // Offsets matching models/alphastar_v1.json
-  static constexpr int OFF_SLOT_EMB = 0;
-  static constexpr int OFF_IN_W = 1536;
-  static constexpr int OFF_IN_B = 3584;
-  static constexpr int OFF_IN_LN_W = 3712;
-  static constexpr int OFF_IN_LN_B = 3840;
-  static constexpr int OFF_LAYERS_BASE = 3968;
-  static constexpr int LAYER_STRIDE = 132480;
-  static constexpr int OFF_OUT_LN_W = 401408;
-  static constexpr int OFF_OUT_LN_B = 401536;
-  static constexpr int OFF_MOVE_W = 401664;
-  static constexpr int OFF_MOVE_B = 405760;
-  static constexpr int OFF_TGT_W = 405792;
-  static constexpr int OFF_TGT_B = 406176;
-  static constexpr int OFF_WEP_W = 406179;
-  static constexpr int OFF_WEP_B = 406435;
-  static constexpr int OFF_AIM_W = 406437;
-  static constexpr int OFF_AIM_B = 407589;
-  static constexpr int OFF_VAL0_W = 407598;
-  static constexpr int OFF_VAL0_B = 423982;
-  static constexpr int OFF_VAL2_W = 424110;
-  static constexpr int OFF_VAL2_B = 424238;
+  static constexpr int MAX_IN_DIM = 20;
+  static constexpr int MAX_D = 160;
+  static constexpr int MAX_FF_DIM = 320;
+  static constexpr int MAX_MOVE_BINS = 64;
+  static constexpr int EXPECTED_LEN_V2 = 424239;
+  static constexpr int EXPECTED_LEN_V3 = 870639;
+  static constexpr int EXPECTED_LEN = EXPECTED_LEN_V2;
 
   const float* w = nullptr;
   bool enabled = false;
 
+  int in_dim = 16;
+  int d_model = 128;
+  int n_heads = 4;
+  int head_dim = 32;
+  int ff_dim = 256;
+  int n_layers = 3;
+  int move_bins = 32;
+
+  int off_slot_emb = 0;
+  int off_in_w = 0;
+  int off_in_b = 0;
+  int off_in_ln_w = 0;
+  int off_in_ln_b = 0;
+  int off_layers_base = 0;
+  int layer_stride = 0;
+  int off_out_ln_w = 0;
+  int off_out_ln_b = 0;
+  int off_move_w = 0;
+  int off_move_b = 0;
+  int off_tgt_w = 0;
+  int off_tgt_b = 0;
+  int off_wep_w = 0;
+  int off_wep_b = 0;
+  int off_aim_w = 0;
+  int off_aim_b = 0;
+  int off_val0_w = 0;
+  int off_val0_b = 0;
+  int off_val2_w = 0;
+  int off_val2_b = 0;
+
+  static inline AlphaStarNetCPP from_weights(const float* ptr, size_t len) {
+    AlphaStarNetCPP net{};
+    if (!ptr) return net;
+    if (len >= static_cast<size_t>(EXPECTED_LEN_V3)) {
+      net.in_dim = 20;
+      net.d_model = 160;
+      net.n_heads = 4;
+      net.n_layers = 4;
+      net.move_bins = 64;
+    } else if (len >= static_cast<size_t>(EXPECTED_LEN_V2)) {
+      net.in_dim = 16;
+      net.d_model = 128;
+      net.n_heads = 4;
+      net.n_layers = 3;
+      net.move_bins = 32;
+    } else {
+      return net;
+    }
+    net.w = ptr;
+    net.enabled = true;
+    net.head_dim = net.d_model / net.n_heads;
+    net.ff_dim = net.d_model * 2;
+
+    const int D = net.d_model;
+    const int FF = net.ff_dim;
+    int off = 0;
+    net.off_slot_emb = off; off += S * D;
+    net.off_in_w = off; off += D * net.in_dim;
+    net.off_in_b = off; off += D;
+    net.off_in_ln_w = off; off += D;
+    net.off_in_ln_b = off; off += D;
+    net.off_layers_base = off;
+    net.layer_stride = 3 * D * D + 3 * D + D * D + D + FF * D + FF + D * FF + D + 4 * D;
+    off += net.n_layers * net.layer_stride;
+    net.off_out_ln_w = off; off += D;
+    net.off_out_ln_b = off; off += D;
+    net.off_move_w = off; off += net.move_bins * D;
+    net.off_move_b = off; off += net.move_bins;
+    net.off_tgt_w = off; off += 3 * D;
+    net.off_tgt_b = off; off += 3;
+    net.off_wep_w = off; off += 2 * D;
+    net.off_wep_b = off; off += 2;
+    net.off_aim_w = off; off += 9 * D;
+    net.off_aim_b = off; off += 9;
+    net.off_val0_w = off; off += D * D;
+    net.off_val0_b = off; off += D;
+    net.off_val2_w = off; off += D;
+    net.off_val2_b = off; off += 1;
+    return net;
+  }
+
   struct Output {
-    float move_logits[3 * 32];
+    float move_logits[3 * MAX_MOVE_BINS];
     float tgt_logits[3 * 3];
     float wep_logits[3 * 2];
     float aim_logits[3 * 9];
     float value = 0.0f;
+    int move_bins = 32;
   };
 
   static inline float gelu(float x) {
-    // Exact GELU using std::erff (matches PyTorch & JS < 1e-6)
     constexpr float INV_SQRT2 = 0.70710678118654752440f;
     return 0.5f * x * (1.0f + std::erff(x * INV_SQRT2));
   }
@@ -84,7 +143,6 @@ struct AlphaStarNetCPP {
                                  const float* __restrict__ wt, const float* __restrict__ bias,
                                  int out_dim, float* __restrict__ out,
                                  const uint8_t* __restrict__ skip_mask = nullptr) {
-    // Loop over output weights once so wt stays hot in L1/L2 across all rows
     for (int o = 0; o < out_dim; ++o) {
       const float* __restrict__ wo = wt + o * in_dim;
       const float b = bias ? bias[o] : 0.0f;
@@ -104,8 +162,9 @@ struct AlphaStarNetCPP {
     }
   }
 
-  static inline void encode_obs(const State& st, int team, float obs[S * IN_DIM]) {
-    std::memset(obs, 0, sizeof(float) * S * IN_DIM);
+  inline void encode_obs(const State& st, int team, float* obs) const {
+    const int IN = in_dim;
+    std::memset(obs, 0, sizeof(float) * S * IN);
     const double flip = (team == 2) ? -1.0 : 1.0;
     const double cx = ARENA_MIN_X + ARENA_WIDTH * 0.5;
     const double cy = ARENA_MIN_Y + ARENA_HEIGHT * 0.5;
@@ -117,7 +176,7 @@ struct AlphaStarNetCPP {
 
     auto write_ship = [&](int tok, const Ship& s, bool is_enemy) {
       if (!s.alive) return;
-      float* p = obs + tok * IN_DIM;
+      float* p = obs + tok * IN;
       const double sx = (is_enemy && s.cloaked) ? s.prev_x : s.x;
       const double sy = (is_enemy && s.cloaked) ? s.prev_y : s.y;
       p[0] = 1.0f;
@@ -137,6 +196,12 @@ struct AlphaStarNetCPP {
       p[13] = (s.arma1 == W_EMP || s.arma2 == W_EMP) ? 1.0f : 0.0f;
       p[14] = (s.arma1 == W_SHIELD || s.arma2 == W_SHIELD) ? 1.0f : 0.0f;
       p[15] = r_norm;
+      if (IN >= 20) {
+        p[16] = static_cast<float>((s.prev_dx / 360.0) * flip);
+        p[17] = static_cast<float>((s.prev_dy / 360.0) * flip);
+        p[18] = static_cast<float>(s.last_arma / 8.0);
+        p[19] = static_cast<float>((s.hp - s.prev_hp) / std::max(1.0, s.max_hp));
+      }
     };
 
     for (int i = 0; i < 3; ++i) {
@@ -146,7 +211,7 @@ struct AlphaStarNetCPP {
 
     if (st.cenario == 1 && st.n_asteroids > 1) {
       for (int k = 1; k < st.n_asteroids && k <= 5; ++k) {
-        float* p = obs + (6 + (k - 1)) * IN_DIM;
+        float* p = obs + (6 + (k - 1)) * IN;
         const double ax = st.asteroids[k].x + ARENA_MIN_X + 48.0;
         const double ay = st.asteroids[k].y + ARENA_MIN_Y + 36.0;
         p[0] = 1.0f;
@@ -155,58 +220,74 @@ struct AlphaStarNetCPP {
         p[4] = static_cast<float>(((ay - cy) / hh) * flip);
         p[15] = r_norm;
       }
+    } else if (IN >= 20 && st.cenario == 2 && st.has_bh) {
+      float* p = obs + 11 * IN;
+      p[0] = 1.0f;
+      p[1] = 0.5f;
+      p[3] = static_cast<float>(((st.bh_x - cx) / hw) * flip);
+      p[4] = static_cast<float>(((st.bh_y - cy) / hh) * flip);
+      p[15] = r_norm;
     }
   }
 
-  void forward_obs(const float obs[S * IN_DIM], Output& out, bool compute_policy = true) const {
+  void forward_obs(const float* obs, Output& out, bool compute_policy = true) const {
+    const int IN = in_dim;
+    const int D = d_model;
+    const int FF = ff_dim;
+    out.move_bins = move_bins;
+
     uint8_t pad_mask[S];
     uint8_t skip_mask[S];
     bool any_active = false;
     for (int s = 0; s < S; ++s) {
-      if (obs[s * IN_DIM] < 0.5f) pad_mask[s] = 1;
+      if (obs[s * IN] < 0.5f) pad_mask[s] = 1;
       else { pad_mask[s] = 0; any_active = true; }
     }
     if (!any_active) pad_mask[0] = 0;
-    // Tokens 0..2 (own ships) are always computed for policy; padded tokens >= 3 never contribute to attention or value
     for (int s = 0; s < S; ++s) skip_mask[s] = (s >= 3 && pad_mask[s]) ? 1 : 0;
 
-    alignas(32) float h[S * D];
-    alignas(32) float tmp[S * D];
-    alignas(32) float qkv[S * 3 * D];
-    alignas(32) float attn_out[S * D];
-    alignas(32) float ff1[S * FF_DIM];
+    alignas(32) float h[S * MAX_D];
+    alignas(32) float tmp[S * MAX_D];
+    alignas(32) float qkv[S * 3 * MAX_D];
+    alignas(32) float attn_out[S * MAX_D];
+    alignas(32) float ff1[S * MAX_FF_DIM];
 
-    // in_proj: Linear(16->128) + LayerNorm + GELU + slot_emb
-    linear_rows(obs, S, IN_DIM, w + OFF_IN_W, w + OFF_IN_B, D, tmp);
-    layer_norm(tmp, h, S, D, w + OFF_IN_LN_W, w + OFF_IN_LN_B);
-    const float* slot = w + OFF_SLOT_EMB;
+    linear_rows(obs, S, IN, w + off_in_w, w + off_in_b, D, tmp);
+    layer_norm(tmp, h, S, D, w + off_in_ln_w, w + off_in_ln_b);
+    const float* slot = w + off_slot_emb;
     for (int i = 0; i < S * D; ++i) h[i] = gelu(h[i]) + slot[i];
 
-    constexpr float SCALE = 0.17677669529663688110f; // 1 / sqrt(32)
+    const float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
     float scores[S];
 
-    for (int L = 0; L < N_LAYERS; ++L) {
-      const float* lb = w + OFF_LAYERS_BASE + L * LAYER_STRIDE;
-      const float* in_proj_w = lb + 0;
-      const float* in_proj_b = lb + 49152;
-      const float* out_proj_w = lb + 49536;
-      const float* out_proj_b = lb + 65920;
-      const float* lin1_w = lb + 66048;
-      const float* lin1_b = lb + 98816;
-      const float* lin2_w = lb + 99072;
-      const float* lin2_b = lb + 131840;
-      const float* n1_w = lb + 131968;
-      const float* n1_b = lb + 132096;
-      const float* n2_w = lb + 132224;
-      const float* n2_b = lb + 132352;
+    const int qkv_w_sz = 3 * D * D;
+    const int qkv_b_sz = 3 * D;
+    const int out_w_sz = D * D;
+    const int lin1_w_sz = FF * D;
+    const int lin2_w_sz = D * FF;
 
-      // 1. Pre-LN Self-Attention
+    for (int L = 0; L < n_layers; ++L) {
+      const float* lb = w + off_layers_base + L * layer_stride;
+      int lo = 0;
+      const float* in_proj_w = lb + lo; lo += qkv_w_sz;
+      const float* in_proj_b = lb + lo; lo += qkv_b_sz;
+      const float* out_proj_w = lb + lo; lo += out_w_sz;
+      const float* out_proj_b = lb + lo; lo += D;
+      const float* lin1_w = lb + lo; lo += lin1_w_sz;
+      const float* lin1_b = lb + lo; lo += FF;
+      const float* lin2_w = lb + lo; lo += lin2_w_sz;
+      const float* lin2_b = lb + lo; lo += D;
+      const float* n1_w = lb + lo; lo += D;
+      const float* n1_b = lb + lo; lo += D;
+      const float* n2_w = lb + lo; lo += D;
+      const float* n2_b = lb + lo;
+
       layer_norm(h, tmp, S, D, n1_w, n1_b);
       linear_rows(tmp, S, D, in_proj_w, in_proj_b, 3 * D, qkv, skip_mask);
-      std::memset(attn_out, 0, sizeof(attn_out));
+      std::memset(attn_out, 0, sizeof(float) * S * D);
 
-      for (int hd = 0; hd < N_HEADS; ++hd) {
-        const int hoff = hd * HEAD_DIM;
+      for (int hd = 0; hd < n_heads; ++hd) {
+        const int hoff = hd * head_dim;
         for (int i = 0; i < S; ++i) {
           if (skip_mask[i]) continue;
           const float* qi = qkv + i * 3 * D + hoff;
@@ -218,8 +299,8 @@ struct AlphaStarNetCPP {
             }
             const float* kj = qkv + j * 3 * D + D + hoff;
             float dot = 0.0f;
-            for (int d = 0; d < HEAD_DIM; ++d) dot += qi[d] * kj[d];
-            const float sc = dot * SCALE;
+            for (int d = 0; d < head_dim; ++d) dot += qi[d] * kj[d];
+            const float sc = dot * scale;
             scores[j] = sc;
             if (sc > max_sc) max_sc = sc;
           }
@@ -238,36 +319,35 @@ struct AlphaStarNetCPP {
             const float wj = scores[j] * inv_e;
             if (wj == 0.0f) continue;
             const float* vj = qkv + j * 3 * D + 2 * D + hoff;
-            for (int d = 0; d < HEAD_DIM; ++d) ob[d] += wj * vj[d];
+            for (int d = 0; d < head_dim; ++d) ob[d] += wj * vj[d];
           }
         }
       }
       linear_rows(attn_out, S, D, out_proj_w, out_proj_b, D, tmp, skip_mask);
       for (int i = 0; i < S * D; ++i) h[i] += tmp[i];
 
-      // 2. Pre-LN FFN
       layer_norm(h, tmp, S, D, n2_w, n2_b);
-      linear_rows(tmp, S, D, lin1_w, lin1_b, FF_DIM, ff1, skip_mask);
+      linear_rows(tmp, S, D, lin1_w, lin1_b, FF, ff1, skip_mask);
       for (int s = 0; s < S; ++s) {
         if (skip_mask[s]) continue;
-        float* fp = ff1 + s * FF_DIM;
-        for (int i = 0; i < FF_DIM; ++i) fp[i] = gelu(fp[i]);
+        float* fp = ff1 + s * FF;
+        for (int i = 0; i < FF; ++i) fp[i] = gelu(fp[i]);
       }
-      linear_rows(ff1, S, FF_DIM, lin2_w, lin2_b, D, tmp, skip_mask);
+      linear_rows(ff1, S, FF, lin2_w, lin2_b, D, tmp, skip_mask);
       for (int i = 0; i < S * D; ++i) h[i] += tmp[i];
     }
 
-    layer_norm(h, tmp, S, D, w + OFF_OUT_LN_W, w + OFF_OUT_LN_B);
+    layer_norm(h, tmp, S, D, w + off_out_ln_w, w + off_out_ln_b);
 
     if (compute_policy) {
-      linear_rows(tmp, 3, D, w + OFF_MOVE_W, w + OFF_MOVE_B, 32, out.move_logits);
-      linear_rows(tmp, 3, D, w + OFF_TGT_W, w + OFF_TGT_B, 3, out.tgt_logits);
-      linear_rows(tmp, 3, D, w + OFF_WEP_W, w + OFF_WEP_B, 2, out.wep_logits);
-      linear_rows(tmp, 3, D, w + OFF_AIM_W, w + OFF_AIM_B, 9, out.aim_logits);
+      linear_rows(tmp, 3, D, w + off_move_w, w + off_move_b, move_bins, out.move_logits);
+      linear_rows(tmp, 3, D, w + off_tgt_w, w + off_tgt_b, 3, out.tgt_logits);
+      linear_rows(tmp, 3, D, w + off_wep_w, w + off_wep_b, 2, out.wep_logits);
+      linear_rows(tmp, 3, D, w + off_aim_w, w + off_aim_b, 9, out.aim_logits);
 
-      const bool e0 = obs[3 * IN_DIM] > 0.5f;
-      const bool e1 = obs[4 * IN_DIM] > 0.5f;
-      const bool e2 = obs[5 * IN_DIM] > 0.5f;
+      const bool e0 = obs[3 * IN] > 0.5f;
+      const bool e1 = obs[4 * IN] > 0.5f;
+      const bool e2 = obs[5 * IN] > 0.5f;
       if (e0 || e1 || e2) {
         const bool ea[3] = {e0, e1, e2};
         for (int k = 0; k < 3; ++k) {
@@ -278,9 +358,8 @@ struct AlphaStarNetCPP {
       }
     }
 
-    // Value head: mean pool over active tokens
-    alignas(32) float pooled[D];
-    std::memset(pooled, 0, sizeof(pooled));
+    alignas(32) float pooled[MAX_D];
+    std::memset(pooled, 0, sizeof(float) * D);
     int active_cnt = 0;
     for (int s = 0; s < S; ++s) {
       if (pad_mask[s]) continue;
@@ -291,16 +370,16 @@ struct AlphaStarNetCPP {
     const float inv_c = 1.0f / static_cast<float>(std::max(1, active_cnt));
     for (int d = 0; d < D; ++d) pooled[d] *= inv_c;
 
-    alignas(32) float v1[D];
-    linear_rows(pooled, 1, D, w + OFF_VAL0_W, w + OFF_VAL0_B, D, v1);
+    alignas(32) float v1[MAX_D];
+    linear_rows(pooled, 1, D, w + off_val0_w, w + off_val0_b, D, v1);
     for (int d = 0; d < D; ++d) v1[d] = gelu(v1[d]);
     float v2 = 0.0f;
-    linear_rows(v1, 1, D, w + OFF_VAL2_W, w + OFF_VAL2_B, 1, &v2);
+    linear_rows(v1, 1, D, w + off_val2_w, w + off_val2_b, 1, &v2);
     out.value = v2;
   }
 
   void forward_state(const State& st, int team, Output& out, bool compute_policy = true) const {
-    alignas(32) float obs[S * IN_DIM];
+    alignas(32) float obs[S * MAX_IN_DIM];
     encode_obs(st, team, obs);
     forward_obs(obs, out, compute_policy);
   }
@@ -321,7 +400,7 @@ struct AlphaStarNetCPP {
       const double v = static_cast<double>(arr[i]) / temp;
       if (v > max_v) max_v = v;
     }
-    double probs[32];
+    double probs[MAX_MOVE_BINS];
     double sum = 0.0;
     for (int i = 0; i < len; ++i) {
       probs[i] = std::exp(static_cast<double>(arr[i]) / temp - max_v);
@@ -340,6 +419,7 @@ struct AlphaStarNetCPP {
     const double flip = (team == 2) ? -1.0 : 1.0;
     const int base = (team == 1) ? 1 : 4;
     const int opp_base = (team == 1) ? 4 : 1;
+    const int mbins = (out.move_bins == 64) ? 64 : 32;
 
     int fallback_opp = -1;
     for (int e = 0; e < 3; ++e) {
@@ -363,12 +443,13 @@ struct AlphaStarNetCPP {
         continue;
       }
 
-      const int bin = (rng && temp > 1e-4) ? sample_logits(out.move_logits + k * 32, 32, temp, *rng) : argmax(out.move_logits + k * 32, 32);
+      const int bin = (rng && temp > 1e-4) ? sample_logits(out.move_logits + k * mbins, mbins, temp, *rng) : argmax(out.move_logits + k * mbins, mbins);
       const int ti = (rng && temp > 1e-4) ? sample_logits(out.tgt_logits + k * 3, 3, temp, *rng) : argmax(out.tgt_logits + k * 3, 3);
       const int ws = (rng && temp > 1e-4) ? sample_logits(out.wep_logits + k * 2, 2, temp, *rng) : argmax(out.wep_logits + k * 2, 2);
       const int am = (rng && temp > 1e-4) ? sample_logits(out.aim_logits + k * 9, 9, temp, *rng) : argmax(out.aim_logits + k * 9, 9);
 
-      const double rad = (bin >= 16) ? 0.88 : 0.45;
+      static constexpr double RINGS_64[4] = {0.20, 0.45, 0.72, 0.96};
+      const double rad = (mbins == 64) ? RINGS_64[bin / 16] : ((bin >= 16) ? 0.88 : 0.45);
       const double ang = (static_cast<double>(bin % 16) / 16.0) * 2.0 * PI;
       double nx = std::clamp(s.x + std::cos(ang) * rad * flip * s.speed, ARENA_MIN_X, ARENA_MAX_X);
       double ny = std::clamp(s.y + std::sin(ang) * rad * flip * s.speed, ARENA_MIN_Y, ARENA_MAX_Y);

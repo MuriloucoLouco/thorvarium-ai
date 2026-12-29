@@ -52,7 +52,7 @@ function choose_alphastar_loadout(equipe, rng, evolved_loadouts = null) {
 const {
   DEFAULT_ALPHASTAR_JSON_PATH,
   load_alphastar_net,
-  encode_obs_12x16,
+  encode_obs,
   decode_alphastar_plan,
 } = require('./alphastar_net.js');
 
@@ -61,7 +61,7 @@ function fast_alphastar_forward(eng, team, net) {
     const out = alphastar_forward_native(eng, net.raw_weights, team);
     if (out) return out;
   }
-  return net.forward(encode_obs_12x16(eng, team));
+  return net.forward(encode_obs(eng, team, net.in_dim || 16));
 }
 
 function sample_alphastar_seeds(eng, team, net, count, rng) {

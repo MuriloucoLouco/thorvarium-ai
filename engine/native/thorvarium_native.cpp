@@ -162,6 +162,10 @@ struct Ship {
   bool can_cloak;
   bool disabled;
   int exploding_ticks;
+  double prev_dx;
+  double prev_dy;
+  double prev_hp;
+  int last_arma;
 };
 
 struct Asteroid {
@@ -274,6 +278,9 @@ void resolve_turn(State& st, const Move moves[7]) {
   for (int i = 1; i <= TOTAL_SHIPS; ++i) {
     Ship& s = st.ships[i];
     if (!s.alive) continue;
+    s.prev_dx = s.x - s.prev_x;
+    s.prev_dy = s.y - s.prev_y;
+    s.prev_hp = s.hp;
     s.prev_x = s.x;
     s.prev_y = s.y;
     s.disabled = false;
@@ -282,6 +289,7 @@ void resolve_turn(State& st, const Move moves[7]) {
     if (!m.present) {
       s.shield = false;
       s.cloaked = false;
+      s.last_arma = W_NONE;
       dx[i] = 0.0;
       dy[i] = 0.0;
       ord_arma[i] = W_NONE;
@@ -290,6 +298,7 @@ void resolve_turn(State& st, const Move moves[7]) {
       continue;
     }
     s.rotation = m.rotation;
+    s.last_arma = m.arma;
     s.cloaked = (m.arma == W_CLOAK && s.can_cloak);
     s.can_cloak = !s.cloaked;
     dx[i] = m.x - s.x;
@@ -953,12 +962,14 @@ TeamPlan crossover_plan(const TeamPlan& a, const TeamPlan& b, Rng& rng) {
 // [19..120] = 6 ships * 17 doubles:
 //   id, team, model, arma1, arma2, hp, max_hp, speed, x, y, prev_x, prev_y, rotation, alive, shield, cloaked, can_cloak, disabled? -> 18 doubles!
 // Let's use 18 doubles per ship: [19..126] (6 * 18 = 108)
-// [127..162] = up to 12 asteroids * 3 doubles (x, y, frame) -> total 163 doubles!
+// [127..162] = up to 12 asteroids * 3 doubles (x, y, frame)
+// [163..186] = 6 ships * 4 temporal doubles (prev_dx, prev_dy, prev_hp, last_arma) -> total 187 doubles!
 
 static constexpr int STATE_DOUBLES = 163;
+static constexpr int STATE_DOUBLES_V3 = 187;
 static constexpr int MOVE_DOUBLES = 7; // ship_id, x, y, rotation, arma, tx, ty
 
-State unpack_state(const double* buf) {
+State unpack_state(const double* buf, size_t len = STATE_DOUBLES) {
   State st{};
   st.round = static_cast<int>(buf[0]);
   st.outcome = static_cast<int>(buf[1]);
@@ -994,6 +1005,18 @@ State unpack_state(const double* buf) {
     s.can_cloak = (p[16] > 0.5);
     s.disabled = (p[17] > 0.5);
     s.exploding_ticks = 0;
+    if (len >= static_cast<size_t>(STATE_DOUBLES_V3)) {
+      const double* tp = buf + 163 + (i - 1) * 4;
+      s.prev_dx = tp[0];
+      s.prev_dy = tp[1];
+      s.prev_hp = tp[2];
+      s.last_arma = static_cast<int>(tp[3]);
+    } else {
+      s.prev_dx = 0.0;
+      s.prev_dy = 0.0;
+      s.prev_hp = s.hp;
+      s.last_arma = 0;
+    }
   }
   for (int k = 0; k < st.n_asteroids; ++k) {
     const double* p = buf + 127 + k * 3;
@@ -1855,8 +1878,8 @@ static napi_value napi_alphastar_forward(napi_env env, napi_callback_info info) 
   }
   napi_get_value_int32(env, args[2], &team);
 
-  const thor::State st = thor::unpack_state(st_ptr);
-  thor::AlphaStarNetCPP as_net{as_ptr, true};
+  const thor::State st = thor::unpack_state(st_ptr, st_len);
+  const thor::AlphaStarNetCPP as_net = thor::AlphaStarNetCPP::from_weights(as_ptr, as_len);
   thor::AlphaStarNetCPP::Output out{};
   as_net.forward_state(st, team, out, true);
 
@@ -1872,7 +1895,7 @@ static napi_value napi_alphastar_forward(napi_env env, napi_callback_info info) 
   napi_value obj, v_val;
   napi_create_object(env, &obj);
   napi_create_double(env, static_cast<double>(out.value), &v_val);
-  napi_set_named_property(env, obj, "move_logits", make_f32(out.move_logits, 96));
+  napi_set_named_property(env, obj, "move_logits", make_f32(out.move_logits, static_cast<size_t>(3 * as_net.move_bins)));
   napi_set_named_property(env, obj, "tgt_logits", make_f32(out.tgt_logits, 9));
   napi_set_named_property(env, obj, "wep_logits", make_f32(out.wep_logits, 6));
   napi_set_named_property(env, obj, "aim_logits", make_f32(out.aim_logits, 27));
@@ -1927,9 +1950,9 @@ static napi_value napi_run_double_oracle_alphastar(napi_env env, napi_callback_i
   napi_get_value_int32(env, args[15], &threads);
   threads = std::max(1, std::min(16, threads));
 
-  const thor::AlphaStarNetCPP as_net{as_ptr, true};
+  const thor::AlphaStarNetCPP as_net = thor::AlphaStarNetCPP::from_weights(as_ptr, as_len);
   const int enemy_team = (team == 1) ? 2 : 1;
-  const thor::State base_st = thor::unpack_state(st_ptr);
+  const thor::State base_st = thor::unpack_state(st_ptr, st_len);
   const thor::EvalWeights w = {
     w_ptr[0], w_ptr[1], w_ptr[2], w_ptr[3], w_ptr[4],
     w_ptr[5], w_ptr[6], w_ptr[7], w_ptr[8], w_ptr[9]

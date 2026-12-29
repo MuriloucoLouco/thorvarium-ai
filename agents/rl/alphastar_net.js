@@ -4,7 +4,11 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { ARENA, WEAPONS, clamp, flash_rotation_deg } = require('../../engine/js/index.js');
 
-const DEFAULT_ALPHASTAR_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'alphastar_v1.json');
+const ALPHASTAR_V3_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'alphastar_v3.json');
+const ALPHASTAR_V1_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'alphastar_v1.json');
+const DEFAULT_ALPHASTAR_JSON_PATH = fs.existsSync(ALPHASTAR_V3_JSON_PATH)
+  ? ALPHASTAR_V3_JSON_PATH
+  : ALPHASTAR_V1_JSON_PATH;
 
 const SQRT_2_INV = 1.0 / Math.sqrt(2.0);
 function erf_approx(x) {
@@ -67,26 +71,31 @@ class AlphaStarNetJS {
     for (const [k, info] of Object.entries(meta.tensors)) {
       this.t[k] = all.subarray(info.offset, info.offset + info.len);
     }
+    this.in_dim = meta.tensors['in_proj.0.weight'].shape[1];
     this.d_model = meta.tensors['slot_emb'].shape[2];
     this.n_heads = 4;
     this.head_dim = this.d_model / this.n_heads;
     this.ff_dim = meta.tensors['encoder.layers.0.linear1.weight'].shape[0];
-    this.n_layers = 3;
+    this.move_bins = meta.tensors['move_head.weight'].shape[0];
+    let n_layers = 0;
+    while (this.t[`encoder.layers.${n_layers}.norm1.weight`]) n_layers += 1;
+    this.n_layers = n_layers;
   }
 
-  forward(obs_12x16) {
+  forward(obs) {
     const S = 12;
+    const IN = this.in_dim;
     const D = this.d_model;
     const pad_mask = new Uint8Array(S);
     let any_active = false;
     for (let s = 0; s < S; s += 1) {
-      if (obs_12x16[s * 16] < 0.5) pad_mask[s] = 1;
+      if (obs[s * IN] < 0.5) pad_mask[s] = 1;
       else any_active = true;
     }
     if (!any_active) pad_mask[0] = 0;
 
-    // in_proj: Linear(16->128) + LayerNorm + GELU + slot_emb
-    let h = linear_rows(obs_12x16, S, 16, this.t['in_proj.0.weight'], this.t['in_proj.0.bias'], D);
+    // in_proj: Linear(IN->D) + LayerNorm + GELU + slot_emb
+    let h = linear_rows(obs, S, IN, this.t['in_proj.0.weight'], this.t['in_proj.0.bias'], D);
     layer_norm_inplace(h, S, D, this.t['in_proj.1.weight'], this.t['in_proj.1.bias']);
     const slot = this.t['slot_emb'];
     for (let i = 0; i < S * D; i += 1) h[i] = gelu(h[i]) + slot[i];
@@ -155,13 +164,13 @@ class AlphaStarNetJS {
 
     // Actor heads on own 3 ships (tokens 0..2)
     const own_h = h.subarray(0, 3 * D);
-    const move_logits = linear_rows(own_h, 3, D, this.t['move_head.weight'], this.t['move_head.bias'], 32);
+    const move_logits = linear_rows(own_h, 3, D, this.t['move_head.weight'], this.t['move_head.bias'], this.move_bins);
     const tgt_logits = linear_rows(own_h, 3, D, this.t['tgt_head.weight'], this.t['tgt_head.bias'], 3);
     const wep_logits = linear_rows(own_h, 3, D, this.t['wep_head.weight'], this.t['wep_head.bias'], 2);
     const aim_logits = linear_rows(own_h, 3, D, this.t['aim_head.weight'], this.t['aim_head.bias'], 9);
 
     // Mask dead enemy targets
-    const enemy_alive = [obs_12x16[3 * 16] > 0.5, obs_12x16[4 * 16] > 0.5, obs_12x16[5 * 16] > 0.5];
+    const enemy_alive = [obs[3 * IN] > 0.5, obs[4 * IN] > 0.5, obs[5 * IN] > 0.5];
     if (enemy_alive[0] || enemy_alive[1] || enemy_alive[2]) {
       for (let k = 0; k < 3; k += 1) {
         for (let e = 0; e < 3; e += 1) {
@@ -191,10 +200,10 @@ class AlphaStarNetJS {
 }
 
 /**
- * Codifica estado do BattleEngine no tensor exato [12, 16] de thorvarium_py.cpp.
+ * Codifica estado do BattleEngine no tensor exato [12, feat_dim] (16 para v2, 20 para v3).
  */
-function encode_obs_12x16(eng, team) {
-  const out = new Float32Array(12 * 16);
+function encode_obs(eng, team, feat_dim = 16) {
+  const out = new Float32Array(12 * feat_dim);
   const flip = team === 2 ? -1.0 : 1.0;
   const cx = ARENA.min_x + ARENA.width * 0.5;
   const cy = ARENA.min_y + ARENA.height * 0.5;
@@ -202,10 +211,11 @@ function encode_obs_12x16(eng, team) {
   const hh = ARENA.height * 0.5;
   const own_base = team === 1 ? 1 : 4;
   const opp_base = team === 1 ? 4 : 1;
+  const r_norm = Math.min(1.0, eng.round / 30.0);
 
   const write_ship = (tok, s, is_enemy) => {
     if (!s || !s.alive) return;
-    const off = tok * 16;
+    const off = tok * feat_dim;
     const sx = is_enemy && s.cloaked ? s.prev_x : s.x;
     const sy = is_enemy && s.cloaked ? s.prev_y : s.y;
     out[off + 0] = 1.0;
@@ -229,7 +239,14 @@ function encode_obs_12x16(eng, team) {
     out[off + 12] = s.arma1 === WEAPONS.GRENADE || s.arma2 === WEAPONS.GRENADE ? 1.0 : 0.0;
     out[off + 13] = s.arma1 === WEAPONS.EMP || s.arma2 === WEAPONS.EMP ? 1.0 : 0.0;
     out[off + 14] = s.arma1 === WEAPONS.SHIELD || s.arma2 === WEAPONS.SHIELD ? 1.0 : 0.0;
-    out[off + 15] = Math.min(1.0, eng.round / 30.0);
+    out[off + 15] = r_norm;
+    if (feat_dim >= 20) {
+      out[off + 16] = ((s.prev_dx || 0) / 360.0) * flip;
+      out[off + 17] = ((s.prev_dy || 0) / 360.0) * flip;
+      out[off + 18] = (s.last_arma || 0) / 8.0;
+      const prev_hp = s.prev_hp !== undefined ? s.prev_hp : s.hp;
+      out[off + 19] = (s.hp - prev_hp) / Math.max(1, s.max_hp);
+    }
   };
 
   for (let i = 0; i < 3; i += 1) {
@@ -239,17 +256,28 @@ function encode_obs_12x16(eng, team) {
   if (eng.scenario && eng.scenario.cenario === 1 && Array.isArray(eng.scenario.asteroids)) {
     const asts = eng.scenario.asteroids;
     for (let k = 1; k < asts.length && k <= 5; k += 1) {
-      const off = (6 + (k - 1)) * 16;
+      const off = (6 + (k - 1)) * feat_dim;
       const ax = asts[k].x + ARENA.cx0 + 48;
       const ay = asts[k].y + ARENA.cy0 + 36;
       out[off + 0] = 1.0;
       out[off + 1] = 0.0;
       out[off + 3] = ((ax - cx) / hw) * flip;
       out[off + 4] = ((ay - cy) / hh) * flip;
-      out[off + 15] = Math.min(1.0, eng.round / 30.0);
+      out[off + 15] = r_norm;
     }
+  } else if (feat_dim >= 20 && eng.scenario && eng.scenario.cenario === 2 && eng.scenario.black_hole) {
+    const off = 11 * feat_dim;
+    out[off + 0] = 1.0;
+    out[off + 1] = 0.5;
+    out[off + 3] = ((eng.scenario.black_hole.x - cx) / hw) * flip;
+    out[off + 4] = ((eng.scenario.black_hole.y - cy) / hh) * flip;
+    out[off + 15] = r_norm;
   }
   return out;
+}
+
+function encode_obs_12x16(eng, team) {
+  return encode_obs(eng, team, 16);
 }
 
 function sample_logits(arr, offset, len, temp, rng) {
@@ -316,12 +344,14 @@ function decode_alphastar_plan(eng, team, fwd, { temp = 0.0, rng = null } = {}) 
       continue;
     }
 
-    const bin = sample_logits(fwd.move_logits, k * 32, 32, temp, rng);
+    const move_bins = Math.floor(fwd.move_logits.length / 3);
+    const bin = sample_logits(fwd.move_logits, k * move_bins, move_bins, temp, rng);
     const ti = sample_logits(fwd.tgt_logits, k * 3, 3, temp, rng);
     const ws = sample_logits(fwd.wep_logits, k * 2, 2, temp, rng);
     const am = sample_logits(fwd.aim_logits, k * 9, 9, temp, rng);
 
-    const rad = bin >= 16 ? 0.88 : 0.45;
+    const RINGS_64 = [0.2, 0.45, 0.72, 0.96];
+    const rad = move_bins === 64 ? RINGS_64[Math.floor(bin / 16)] : bin >= 16 ? 0.88 : 0.45;
     const ang = ((bin % 16) / 16.0) * 2.0 * Math.PI;
     let nx = clamp(s.x + Math.cos(ang) * rad * flip * s.speed, ARENA.min_x, ARENA.max_x);
     let ny = clamp(s.y + Math.sin(ang) * rad * flip * s.speed, ARENA.min_y, ARENA.max_y);
@@ -408,6 +438,7 @@ module.exports = {
   DEFAULT_ALPHASTAR_JSON_PATH,
   AlphaStarNetJS,
   load_alphastar_net,
+  encode_obs,
   encode_obs_12x16,
   decode_alphastar_plan,
 };
