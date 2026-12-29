@@ -10,6 +10,7 @@
     "preflight:gpu": "PYTHONPATH=. .venv/bin/python gpu_pack/preflight_check.py",
     "train:gpu": "PYTHONPATH=. .venv/bin/python gpu_pack/train_gpu_league.py",
     "bench:scaling": "node scripts/bench_time_scaling.js",
+    "bench:v3": "node scripts/bench_v3_eval.js",
     "train:ppo": ".venv/bin/python agents/rl/ppo_selfplay.py",
     "bench": "node scripts/bench_engine.js",
     "tournament": "node arena/tournament.js",
