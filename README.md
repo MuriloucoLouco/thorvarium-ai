@@ -21,7 +21,7 @@ Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2*
 | `alphastar-h2` | **Campeão Rápido (`2144 Elo @ 100 ms` / `2346 Elo @ 500 ms`)** | Transformer C++17 `v3` AVX2 4× FMA (`0,29 ms/eval`) + **Sequential Halving** + **Classificador de Regime** + **Mutações Focus-Fire/Strafe** + **`NNUE v5`** |
 | `alphastar-deep` | **Modo Deep Think (`2498 Elo @ 2s` / `2650 Elo @ 5s H=3`)** | `alphastar-h2` com escalonamento *anytime*, **`H=3` a partir de `4s`** (`71,9%` vs `2s`), **Endgame `H=3`/`H=4`** e Time Management adaptativo |
 
-*(Abordagens que atingiram teto claro de Elo ou foram estritamente dominadas — `sm-mcts`, `neuro-es`, `nash-matrix`, `rhea`/`rhea-nash` JS e `nnue` v1 — ficam preservadas em [agents/archive/README.md](agents/archive/README.md). O diário completo de decisões técnicas, benchmarks e análises de batalhas está em [docs/AI_DEVLOG.md](docs/AI_DEVLOG.md).)*
+*(Abordagens que atingiram teto claro de Elo ou foram estritamente dominadas — `sm-mcts`, `neuro-es`, `nash-matrix`, `rhea`/`rhea-nash` JS e `nnue` v1 — ficam preservadas em [agents/archive/README.md](agents/archive/README.md). O diário cronológico está em [docs/AI_DEVLOG.md](docs/AI_DEVLOG.md) e o caderno completo de pesquisa, ablações positivas/negativas e lições aprendidas está em [docs/RESEARCH_AND_ABLATIONS.md](docs/RESEARCH_AND_ABLATIONS.md).)*
 
 ## Como usar
 
