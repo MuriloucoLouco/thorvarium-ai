@@ -52,18 +52,21 @@ Em 436 partidas em escada conectada (`scripts/bench_v3_eval.js`), o `v3` (870k p
   - Antes do `H=3 @ 4s`, `5000 ms` empatava com `2000 ms` (`5V–2E–5D`, `50,0%`).
   - Depois da aceleração 4× FMA + Sequential Halving + `H=3 @ 4s` + mutações táticas, **`5000 ms (H=3)` vs `2000 ms` saltou para `11V–1E–4D` (`71,9%`, `ΔElo +163`)!**
 
-### 2.5 Curva Atual de Escalonamento Log-Linear em CPU (180 partidas, Bradley-Terry MLE convergido)
+### 2.5 Curva Definitiva de Alta Precisão em CPU (360 partidas, `±108–154` Glicko-2, `scripts/bench_accurate_ladder.js`)
 
-| # | Agente | Elo | Glicko-2 (±2RD) | Tempo real/turno | Salto sobre degrau anterior |
-| :-: | :--- | ---: | ---: | ---: | :---: |
-| 1 | **`v3-5000ms-H3`** | **2650** | **2725 ± 252** | `4495 ms` | **`+152 Elo`** (`71,9%` vs `2s`) |
-| 2 | **`v3-2000ms`** | **2498** | **2498 ± 184** | `1794 ms` | **`+152 Elo`** (`71,9%` vs `500 ms`) |
-| 3 | **`v3-500ms`** | **2346** | **2364 ± 178** | `468 ms` | **`+202 Elo`** (`77,5%` vs `100 ms`) |
-| 4 | **`v3-100ms`** | **2144** | **2194 ± 160** | `98 ms` | **`+280 Elo`** (`82,5%` vs `nnue-v5`) |
-| 5 | `v3-pure` | **1864** | `1923 ± 148` | `1,1 ms` | — |
-| 6 | `nnue-v5-100ms` | **1719** | `1671 ± 154` | `70 ms` | — |
-| 7 | `hardcore` | **1543** | `1497 ± 168` | `7,5 ms` | — |
-| 8 | `legacy-dificil` | **1000** | `765 ± 298` | `0,1 ms` | Âncora fixa |
+| # | Agente | Elo | Glicko-2 (±2RD) | Tempo real/turno | Confronto direto |
+| :-: | :--- | ---: | ---: | ---: | :--- |
+| 1 | **`v3-5000ms-H3`** | **2389** | **2417 ± 154** | `4171 ms` | `13–4–11` (`53,6%`) vs `2s` *(platô do H=3 greedy!)* |
+| 2 | **`v3-2000ms`** | **2384** | **2445 ± 118** | `1688 ms` | **`21–4–7` (`71,9%`, `+163`)** vs `500 ms`; **`19–4–1` (`87,5%`)** vs `100 ms` |
+| 3 | **`v3-500ms`** | **2246** | **2243 ± 114** | `461 ms` | **`29–1–10` (`73,8%`, `+179`)** vs `100 ms` |
+| 4 | **`v3-100ms`** | **2071** | **2073 ± 108** | `97 ms` | **`23–5–4` (`79,7%`, `+237`)** vs `nnue-v5` |
+| 5 | `nnue-v5-100ms` | **1749** | `1743 ± 120` | `52 ms` | Beneficiado pelas mutações Focus-Fire/Strafe |
+| 6 | `v3-pure` | **1726** | `1736 ± 120` | `0,5 ms` | Rede pura sem busca |
+| 7 | `hardcore` | **1490** | `1433 ± 148` | `4,1 ms` | Bot JS leve |
+| 8 | `legacy-dificil` | **1000** | `783 ± 262` | `0,1 ms` | Âncora fixa |
+
+- **Bloco isolado Buraco Negro (Cenário 2, 44 partidas):** `500 ms` vs `100 ms` = **`16–1–7` (`68,8%`)** | `100 ms` vs `nnue-v5` = **`15–1–4` (`77,5%`)**.
+- **Achado estatístico importante:** numa amostra menor (16 jogos), `5s H=3` chegou a parecer `+163 Elo` sobre `2s`, mas com **28 jogos diretos** (360 partidas no total, `±118` de margem), ficou provado que `5s H=3` empata tecnicamente com `2s` (`53,6%`). O **campeão real de custo-benefício em CPU** é o **`v3-2000ms` (`2384 Elo` / `2445 ± 118` Glicko-2 em `1,69s/turno`)**, e o próximo salto sólido acima de `~2450 Elo` depende da rede **`v4`** (Coordenação das 3 naves + KataGo Aux + R-NaD).
 
 ---
 
