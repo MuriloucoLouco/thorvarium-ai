@@ -14,7 +14,8 @@ Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2*
 | `nnue-v2-native` | Neural Híbrido v2 | Rede neural `44→64→32→1` (`models/nnue_v2.json`, 37 KB) inline em C++17 `-O3` + Double Oracle |
 | `nnue-v3-native` / `nnue-v3-h2` | Neural Híbrido v3 (80 features) | Rede neural `80→96→48→1` (`models/nnue_v3.json`, ~90 KB) treinada contra frotas evoluídas e counter `3× Model 5` |
 | `nnue-v4-native` | Neural Híbrido v4 (Destilado v2) | Rede `80→128→64→1` (`models/nnue_v4.json`, 18,7k params) destilada da AlphaStar v2 (`58,3%` vs `nnue-v3`) |
-| `nnue-v5-native` | **Neural Híbrido v5 (Destilado v3)** | Rede `80→128→64→1` (`models/nnue_v5.json`, 63,9k estados nos 3 cenários) destilada da **AlphaStar v3** (**`61,7%`**, ~`+83 Elo` vs `nnue-v4`) |
+| `nnue-v5-native` | Neural Híbrido v5 (Destilado v3) | Rede `80→128→64→1` (`models/nnue_v5.json`, 63,9k estados nos 3 cenários) destilada da AlphaStar v3 (`61,7%`, ~`+83 Elo` vs `nnue-v4`) |
+| `nnue-v6-native` | **Neural Híbrido v6 (Expert Iteration H=2)** | Rede `80→128→64→1` (`models/nnue_v6.json`, 43,8k amostras ponderadas de busca `H=2` + ensemble `v3/v4`) — **`63,7%` (`+98 Elo`)** sobre `nnue-v5` (~**`1847 Elo`** standalone) |
 | `alphazero-native` / `policy-pure` | Deep Learning Supervisionado (CPU) | Policy Network v3 (32 bins polares + mira target-relative) como *prior* no Double Oracle |
 | `alphastar-pure` | **Transformer GPU Puro (`~1,3 ms` C++ / `~8 ms` JS)** | `ThorvariumAlphaStarNet v2` (424k params, `1,62 MB`, 1,18M jogos em Self-Play `g151`), zero GPU/Python em runtime |
 | `alphastar-search` | **Híbrido H=1 (`1633 Elo` / `1788 Glicko-2`)** | `ThorvariumAlphaStarNet v2` (9 modos de mira preditiva) + busca exata C++17 Double Oracle + NNUE v3 |
@@ -54,6 +55,7 @@ npm run train:nnue:v2 -- --iters 2 --games 400 --epochs 30
 npm run train:nnue:v3 -- --iters 2 --games 400 --epochs 32
 node agents/hybrid/nnue_v4_distill.js
 node agents/hybrid/nnue_v5_distill.js
+node agents/hybrid/nnue_v6_distill.js
 npm run distill:hardcore
 
 # Deep Learning / RL (Python + PyTorch em .venv; GPU-ready via CUDA/CPU)

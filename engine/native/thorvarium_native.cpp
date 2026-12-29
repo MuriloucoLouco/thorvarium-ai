@@ -2274,6 +2274,9 @@ static napi_value napi_run_double_oracle_alphastar(napi_env env, napi_callback_i
   const double hard_deadline = budget_ms * 0.96;
 
   std::vector<thor::State> sim1_cache(total_cells);
+  std::vector<thor::AlphaStarNetCPP::Output> out1_my_cache(total_cells);
+  std::vector<thor::AlphaStarNetCPP::Output> out1_opp_cache(total_cells);
+  std::vector<uint8_t> out1_valid(total_cells, 0);
   std::vector<double> score1_cache(total_cells, 0.0);
   std::vector<uint8_t> sim1_terminal(total_cells, 0);
 
@@ -2306,12 +2309,13 @@ static napi_value napi_run_double_oracle_alphastar(napi_env env, napi_callback_i
       continue;
     }
 
-    thor::AlphaStarNetCPP::Output out1_my{}, out1_opp{};
-    as_net.forward_state(sim1, team, out1_my, false);
-    as_net.forward_state(sim1, enemy_team, out1_opp, false);
+    // Cacheia policy+value em 1 único passe (elimina 2 forwards duplicados por célula no Stage 2B!)
+    as_net.forward_state(sim1, team, out1_my_cache[idx], do_h2_cfg);
+    as_net.forward_state(sim1, enemy_team, out1_opp_cache[idx], do_h2_cfg);
+    out1_valid[idx] = 1;
     as_evals += 2;
 
-    const double v1_as = 0.5 * (static_cast<double>(out1_my.value) - static_cast<double>(out1_opp.value)) * 1800.0;
+    const double v1_as = 0.5 * (static_cast<double>(out1_my_cache[idx].value) - static_cast<double>(out1_opp_cache[idx].value)) * 1800.0;
     const double s1 = (1.0 - v1_blend) * v1_tac + v1_blend * v1_as;
     score1_cache[idx] = s1;
     mat_out[idx] = s1;
@@ -2340,7 +2344,7 @@ static napi_value napi_run_double_oracle_alphastar(napi_env env, napi_callback_i
       const int row_i = row_order[ri];
       for (int j = 0; j < final_m; ++j) {
         const int idx = row_i * final_m + j;
-        if (!sim1_terminal[idx]) deep_cells.push_back(idx);
+        if (!sim1_terminal[idx] && out1_valid[idx]) deep_cells.push_back(idx);
       }
     }
 
@@ -2353,10 +2357,8 @@ static napi_value napi_run_double_oracle_alphastar(napi_env env, napi_callback_i
 
       const thor::State& sim1 = sim1_cache[idx];
       const double score1 = score1_cache[idx];
-      thor::AlphaStarNetCPP::Output out1_my{}, out1_opp{};
-      as_net.forward_state(sim1, team, out1_my, true);
-      as_net.forward_state(sim1, enemy_team, out1_opp, true);
-      as_evals += 2;
+      const thor::AlphaStarNetCPP::Output& out1_my = out1_my_cache[idx];
+      const thor::AlphaStarNetCPP::Output& out1_opp = out1_opp_cache[idx];
 
       const int R = (now_ms < budget_ms * 0.85) ? t2_samples : 1;
       const bool do_h3 = do_h3_cfg && (now_ms < budget_ms * 0.83);

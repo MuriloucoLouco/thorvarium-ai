@@ -68,6 +68,17 @@ Em 436 partidas em escada conectada (`scripts/bench_v3_eval.js`), o `v3` (870k p
 - **Bloco isolado Buraco Negro (Cenário 2, 44 partidas):** `500 ms` vs `100 ms` = **`16–1–7` (`68,8%`)** | `100 ms` vs `nnue-v5` = **`15–1–4` (`77,5%`)**.
 - **Achado estatístico importante:** numa amostra menor (16 jogos), `5s H=3` chegou a parecer `+163 Elo` sobre `2s`, mas com **28 jogos diretos** (360 partidas no total, `±118` de margem), ficou provado que `5s H=3` empata tecnicamente com `2s` (`53,6%`). O **campeão real de custo-benefício em CPU** é o **`v3-2000ms` (`2384 Elo` / `2445 ± 118` Glicko-2 em `1,69s/turno`)**, e o próximo salto sólido acima de `~2450 Elo` depende da rede **`v4`** (Coordenação das 3 naves + KataGo Aux + R-NaD).
 
+### 2.6 Destilação `NNUE v6` via *Expert Iteration* (`agents/hybrid/nnue_v6_distill.js` → `models/nnue_v6.json`) + Cache Stage 2A→2B
+- **Motivação:** toda melhoria na `NNUE` do Stage 1 sempre deu ganhos reais de Elo; a `NNUE v5` tinha sido destilada apenas de jogos `v3-pure` (`1726 Elo`), sem nunca ver trajetórias da busca `H=2` (`2000+ Elo`).
+- **Execução:** coletamos **360 partidas reais de busca `H=2`** (peso `2×`) + **1.600 partidas `v3`/`v4`** nos 3 cenários (`43.824` amostras ponderadas), rotuladas pelo **ensemble `0,55·V_v3 + 0,45·V_v4`** (que bate ambas as redes isoladas em `SignAcc`) + resultado real da partida (`val_mse = 0,11094`, `sign_acc = 78,22%`).
+- **Resultado A/B (`100 ms`, 40 jogos espelhados):**
+  - `nnue-v6-native` vs `nnue-v5-native`: **`22V–7E–11D` (`63,7%`, `+98 Elo`!)** → saltou de `1749` para **~`1847 Elo`** standalone (`+120 Elo` acima da rede pura `v3`!).
+  - `alphastar-h2 (v6)` vs `alphastar-h2 (v5)`: **`17V–8E–15D` (`52,5%`, `+17 Elo`)** em `100 ms` e `50,0%` em `500 ms`.
+- **Cache Stage 2A→2B (`thorvarium_native.cpp`):** elimina os 2 forwards duplicados do Transformer por célula sobrevivente no Stage 2B (`268 → 224` evals/turno, ~16% menos forwards neurais sem alterar a matriz).
+- **Ablações negativas registradas nessa rodada:**
+  - *Cortar tempo do Stage 1 para aprofundar `T2`/`H=3` (`2×2` em `100 ms`, `3×3` em `500 ms`, `4×4` em `2s`) + truncar linhas no Nash:* perdeu nos 3 orçamentos (`47,5%` / `45,8%` / `43,8%`), provando que **a geração de planos no Stage 1 é o gargalo principal**. Revertido.
+  - *Fusão de sementes `v3+v4` + especialista Buraco Negro em `100 ms`:* neutro (`51,4%` geral, `45,8%` Buraco Negro). Não promovido.
+
 ---
 
 ## 3. O que DEU ERRADO (Ablações Negativas, Armadilhas e Bugs Descobertos)
