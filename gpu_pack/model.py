@@ -18,8 +18,13 @@ class ThorvariumAlphaStarNet(nn.Module):
       - Critic Head: valor de estado V(s) sobre pooling das entidades ativas
     """
 
-    def __init__(self, feat_dim: int = 16, d_model: int = 128, n_heads: int = 4, n_layers: int = 3):
+    def __init__(self, feat_dim: int = 20, d_model: int = 160, n_heads: int = 4, n_layers: int = 4, move_bins: int = 64):
         super().__init__()
+        self.feat_dim = feat_dim
+        self.d_model = d_model
+        self.n_heads = n_heads
+        self.n_layers = n_layers
+        self.move_bins = move_bins
         self.in_proj = nn.Sequential(
             nn.Linear(feat_dim, d_model),
             nn.LayerNorm(d_model),
@@ -37,7 +42,7 @@ class ThorvariumAlphaStarNet(nn.Module):
         )
         self.encoder = nn.TransformerEncoder(enc_layer, num_layers=n_layers, enable_nested_tensor=False)
         self.out_norm = nn.LayerNorm(d_model)
-        self.move_head = nn.Linear(d_model, 32)
+        self.move_head = nn.Linear(d_model, move_bins)
         self.tgt_head = nn.Linear(d_model, 3)
         self.wep_head = nn.Linear(d_model, 2)
         self.aim_head = nn.Linear(d_model, 9)

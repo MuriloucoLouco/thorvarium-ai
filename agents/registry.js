@@ -6,6 +6,7 @@ const { create_random_agent, create_legacy_agent } = require('./baselines/index.
 const { create_evolved_nash_agent } = require('./search/evolved_nash.js');
 const { create_rhea_double_oracle_agent, DEFAULT_NNUE_V2_MODEL_PATH } = require('./search/rhea_double_oracle.js');
 const { DEFAULT_NNUE_V3_MODEL_PATH } = require('./hybrid/nnue_v3_trainer.js');
+const { DEFAULT_NNUE_V4_MODEL_PATH } = require('./hybrid/nnue_v4_distill.js');
 const { create_policy_pure_agent, DEFAULT_POLICY_MODEL_PATH } = require('./rl/policy_agent.js');
 const {
   create_alphastar_pure_agent,
@@ -155,6 +156,23 @@ function create_agent(id, options = {}) {
         ...options,
       });
     }
+    case 'nnue-v4-native': {
+      const weights = options.weights || load_evolved_weights(options.weights_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      const nn_path = fs.existsSync(DEFAULT_NNUE_V4_MODEL_PATH) ? DEFAULT_NNUE_V4_MODEL_PATH : DEFAULT_NNUE_V3_MODEL_PATH;
+      return create_rhea_double_oracle_agent({
+        name: 'nnue-v4-native',
+        paradigm: 'native-cpp-nnue-v4-alphastar-distilled',
+        horizon: 1,
+        pop_size: 22,
+        weights,
+        evolved_loadouts,
+        nnue_model_path: options.model_path || nn_path,
+        nn_blend: options.nn_blend ?? 0.5,
+        ...options,
+      });
+    }
     case 'policy-pure': {
       const evolved_loadouts =
         options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
@@ -210,10 +228,11 @@ function create_agent(id, options = {}) {
       const weights = options.weights || load_evolved_weights(options.weights_path);
       const evolved_loadouts =
         options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      const default_nn = fs.existsSync(DEFAULT_NNUE_V4_MODEL_PATH) ? DEFAULT_NNUE_V4_MODEL_PATH : DEFAULT_NNUE_V3_MODEL_PATH;
       return create_alphastar_h2_agent({
         name: 'alphastar-h2',
         model_path: options.model_path || DEFAULT_ALPHASTAR_JSON_PATH,
-        nnue_model_path: options.nnue_model_path || DEFAULT_NNUE_V3_MODEL_PATH,
+        nnue_model_path: options.nnue_model_path || default_nn,
         nn_blend: options.nn_blend ?? 0.45,
         as_value_blend: options.as_value_blend ?? 0.35,
         h2_weight: options.h2_weight ?? 0.32,
@@ -228,10 +247,11 @@ function create_agent(id, options = {}) {
       const weights = options.weights || load_evolved_weights(options.weights_path);
       const evolved_loadouts =
         options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      const default_nn = fs.existsSync(DEFAULT_NNUE_V4_MODEL_PATH) ? DEFAULT_NNUE_V4_MODEL_PATH : DEFAULT_NNUE_V3_MODEL_PATH;
       return create_alphastar_h2_agent({
         name: 'alphastar-deep',
         model_path: options.model_path || DEFAULT_ALPHASTAR_JSON_PATH,
-        nnue_model_path: options.nnue_model_path || DEFAULT_NNUE_V3_MODEL_PATH,
+        nnue_model_path: options.nnue_model_path || default_nn,
         nn_blend: options.nn_blend ?? 0.45,
         as_value_blend: options.as_value_blend ?? 0.35,
         h2_weight: options.h2_weight ?? 0.35,
@@ -270,6 +290,9 @@ function list_available_agents() {
   }
   if (fs.existsSync(DEFAULT_NNUE_V3_MODEL_PATH)) {
     base.push('nnue-v3-native', 'nnue-v3-h2');
+  }
+  if (fs.existsSync(DEFAULT_NNUE_V4_MODEL_PATH)) {
+    base.push('nnue-v4-native');
   }
   if (fs.existsSync(DEFAULT_POLICY_MODEL_PATH)) {
     base.push('policy-pure', 'alphazero-native');

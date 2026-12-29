@@ -13,6 +13,7 @@ Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2*
 | `rhea-do-native` | S-Tier C++17 (OpenMP) | Double Oracle RHEA-Nash em C++17 (co-evolução contínua + Equilíbrio de Nash) |
 | `nnue-v2-native` | Neural Híbrido v2 | Rede neural `44→64→32→1` (`models/nnue_v2.json`, 37 KB) inline em C++17 `-O3` + Double Oracle |
 | `nnue-v3-native` / `nnue-v3-h2` | Neural Híbrido v3 (80 features) | Rede neural `80→96→48→1` (`models/nnue_v3.json`, ~90 KB) treinada contra frotas evoluídas e counter `3× Model 5` |
+| `nnue-v4-native` | **Neural Híbrido v4 (Destilado da AlphaStar)** | Rede `80→128→64→1` (`models/nnue_v4.json`, 18,7k params, ~5 µs/eval em C++) destilada de 49k estados da AlphaStar (**58,3%** vs `nnue-v3`) |
 | `alphazero-native` / `policy-pure` | Deep Learning Supervisionado (CPU) | Policy Network v3 (32 bins polares + mira target-relative) como *prior* no Double Oracle |
 | `alphastar-pure` | **Transformer GPU Puro (`~1,3 ms` C++ / `~8 ms` JS)** | `ThorvariumAlphaStarNet v2` (424k params, `1,62 MB`, 1,18M jogos em Self-Play `g151`), zero GPU/Python em runtime |
 | `alphastar-search` | **Híbrido H=1 (`1633 Elo` / `1788 Glicko-2`)** | `ThorvariumAlphaStarNet v2` (9 modos de mira preditiva) + busca exata C++17 Double Oracle + NNUE v3 |
@@ -39,6 +40,8 @@ npm test
 npm run bench
 npm run bench:scaling
 node scripts/bench_alphastar_scaling.js
+node scripts/bench_grand_elo.js 3
+node scripts/bench_deep_ladder.js
 
 # Treinamentos paralelos em CPU multi-core (exportam modelos leves em models/)
 npm run train:es -- --gens 6 --pop 16 --pairs 2
@@ -46,6 +49,7 @@ npm run train:loadouts -- --gens 6 --pop 18 --workers 16
 node agents/evolution/solve_nash_loadouts.js
 npm run train:nnue:v2 -- --iters 2 --games 400 --epochs 30
 npm run train:nnue:v3 -- --iters 2 --games 400 --epochs 32
+node agents/hybrid/nnue_v4_distill.js
 npm run distill:hardcore
 
 # Deep Learning / RL (Python + PyTorch em .venv; GPU-ready via CUDA/CPU)

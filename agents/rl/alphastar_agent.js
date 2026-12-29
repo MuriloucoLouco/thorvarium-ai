@@ -230,11 +230,29 @@ function create_alphastar_h2_agent({
       const r = rng || mulberry32(seed || 1);
       const enemy_team = team === 1 ? 2 : 1;
 
-      // Escala automaticamente sementes, população e topK conforme o budget de tempo (anytime)
-      const dyn_my_seeds = time_budget_ms >= 1100 ? Math.max(my_neural_seeds, 14) : time_budget_ms >= 350 ? Math.max(my_neural_seeds, 10) : my_neural_seeds;
-      const dyn_opp_seeds = time_budget_ms >= 1100 ? Math.max(opp_neural_seeds, 8) : time_budget_ms >= 350 ? Math.max(opp_neural_seeds, 6) : opp_neural_seeds;
-      const dyn_pop = time_budget_ms >= 1100 ? Math.max(pop_size, 64) : time_budget_ms >= 350 ? Math.max(pop_size, 44) : pop_size;
-      const dyn_top_k = time_budget_ms >= 1100 ? Math.max(top_k, 14) : time_budget_ms >= 350 ? Math.max(top_k, 10) : top_k;
+      // Escala automaticamente sementes, população e topK conforme qualquer budget (100ms até 42s+)
+      const dyn_my_seeds =
+        time_budget_ms >= 8000 ? Math.max(my_neural_seeds, 20)
+          : time_budget_ms >= 4000 ? Math.max(my_neural_seeds, 16)
+            : time_budget_ms >= 1100 ? Math.max(my_neural_seeds, 14)
+              : time_budget_ms >= 350 ? Math.max(my_neural_seeds, 10) : my_neural_seeds;
+      const dyn_opp_seeds =
+        time_budget_ms >= 8000 ? Math.max(opp_neural_seeds, 12)
+          : time_budget_ms >= 4000 ? Math.max(opp_neural_seeds, 10)
+            : time_budget_ms >= 1100 ? Math.max(opp_neural_seeds, 8)
+              : time_budget_ms >= 350 ? Math.max(opp_neural_seeds, 6) : opp_neural_seeds;
+      const dyn_pop =
+        time_budget_ms >= 15000 ? Math.max(pop_size, 120)
+          : time_budget_ms >= 8000 ? Math.max(pop_size, 96)
+            : time_budget_ms >= 4000 ? Math.max(pop_size, 80)
+              : time_budget_ms >= 1100 ? Math.max(pop_size, 64)
+                : time_budget_ms >= 350 ? Math.max(pop_size, 44) : pop_size;
+      const dyn_top_k =
+        time_budget_ms >= 15000 ? Math.max(top_k, 20)
+          : time_budget_ms >= 8000 ? Math.max(top_k, 18)
+            : time_budget_ms >= 4000 ? Math.max(top_k, 16)
+              : time_budget_ms >= 1100 ? Math.max(top_k, 14)
+                : time_budget_ms >= 350 ? Math.max(top_k, 10) : top_k;
 
       const t0 = performance.now();
       const my_neural = sample_alphastar_seeds(eng, team, net, dyn_my_seeds, r);

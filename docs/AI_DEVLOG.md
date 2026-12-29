@@ -242,6 +242,23 @@ A barreira dos **2000+ Elo** foi ultrapassada rodando **100% em CPU** em ~1,3s/t
 
 ---
 
+## Ato 12 — Grand Benchmark (47–1–0 / 2055 Glicko-2), Escada até 20s, Destilação `NNUE v4` e `gpu_pack v3`
+
+1. **Grand Benchmark Oficial (216 partidas, 9 agentes, `100 ms` até `2000 ms`, `scripts/bench_grand_elo.js`):**
+   - **`#1` `alphastar-deep-2000ms`:** **invicto `47V–1E–0D` (99,0% winrate, 99,9% Nash)**, **2055 ± 194 Glicko-2** (**1764 Elo** comprimido), **100% (6–0)** contra todos os bots de 100 ms e **92%** contra `alphastar-h2-500ms`.
+2. **Escada Anytime sem teto (`2s → 5s → 10s → 20s`, `scripts/bench_deep_ladder.js`):**
+   - Removemos o teto de 36 ondas em `thorvarium_native.cpp` e adicionamos `4×4` mini-Nash no Turno 2 + lookahead `H=3`.
+   - `10s vs 5s` (**68,8%**, +137 Elo) e `20s vs 10s` (**68,8%**, +137 Elo, ~**2285 Glicko-2**; taxa de empates subindo para 37,5% perto do equilíbrio de Nash).
+   - O experimento revelou que ativar `H=3` cedo demais (`4s`) truncava células em `5s` (`43,8%` vs `2s`). Subindo o limiar de `H=3` para **`>= 7,5s`** + Double Oracle ponderado por Nash + `NNUE v4`, **`5s vs 2s` saltou para 81,3% (`6V–1E–1D`, ~+255 Elo)**!
+3. **Destilação `NNUE v4` (`agents/hybrid/nnue_v4_distill.js` → `models/nnue_v4.json`):**
+   - Coletamos **49.114 estados** de 2.400 partidas da AlphaStar em 18,6s e destilamos o `V(s)` antissimétrico + resultado final numa MLP `80→128→64→1` (`18.689` params, `val_mse=0.1048`, `sign_acc=78,8%`, **~5 µs/eval** em C++).
+   - Validação A/B (100 ms, 24 jogos): **`nnue-v4-native` 58,3% vs `nnue-v3-native`** e **`alphastar-h2 (v4)` 54,2% vs `alphastar-h2 (v3)`**.
+4. **`gpu_pack v3` pronto para a próxima janela de GPU:**
+   - **Token 11 (Buraco Negro — Cenário 2)** + **20 features temporais** (`prev_dx`, `prev_dy`, `last_arma`, `hp_delta`) + **64 bins polares** (4 raios × 16 ângulos) + **`ThorvariumAlphaStarNet v3`** (`d=160, 4 layers, 870.639 params`) + **Liga Main Agent + Exploiter** em `gpu_pack/train_gpu_league.py`.
+   - 5/5 checks do `preflight_check.py` + teste de ciclo Stage 4/Exploiter validados na CPU.
+
+---
+
 ## Roteiro Sugerido para o Vídeo no YouTube
 
 | Bloco do Vídeo | Gancho / Narrativa | Visual / Prova Real |

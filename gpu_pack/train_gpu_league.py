@@ -14,6 +14,8 @@ from gpu_pack.native_env import NativeVecThorvariumEnv
 
 STAGE_NAMES = {0: "facil", 1: "medio", 2: "dificil", 3: "meta_m5_mix", 4: "selfplay_league"}
 MAX_LEAGUE_POOL = 12
+MAX_EXPLOITER_POOL = 6
+OBS_FEAT_DIM = 20
 
 
 def _cpu_state_dict(model: nn.Module):
@@ -40,7 +42,9 @@ def train_gpu_league(
     model = ThorvariumAlphaStarNet().to(device)
     opp_model = ThorvariumAlphaStarNet().to(device)
     opp_model.eval()
+    exploiter_model = ThorvariumAlphaStarNet().to(device)
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
+    exp_opt = torch.optim.AdamW(exploiter_model.parameters(), lr=lr * 1.2, weight_decay=1e-4)
     scaler = torch.amp.GradScaler("cuda", enabled=(use_amp and amp_dtype == torch.float16))
 
     start_upd = 0
@@ -48,7 +52,9 @@ def train_gpu_league(
     stage = 0
     best_stage_wr = 0.0
     league_pool = []
+    exploiter_pool = []
     league_gen = 0
+    exploiter_gen = 0
     rng_py = random.Random(42)
 
     if resume and os.path.exists(out_ckpt):
@@ -56,21 +62,30 @@ def train_gpu_league(
         model.load_state_dict(ckpt["state_dict"])
         if "opt_state" in ckpt:
             opt.load_state_dict(ckpt["opt_state"])
+        if "exploiter_state" in ckpt:
+            exploiter_model.load_state_dict(ckpt["exploiter_state"])
+        if "exp_opt_state" in ckpt:
+            exp_opt.load_state_dict(ckpt["exp_opt_state"])
         start_upd = int(ckpt.get("update", 0))
         total_steps = int(ckpt.get("total_steps", 0))
         stage = int(ckpt.get("stage", 0))
         league_pool = ckpt.get("league_pool", [])
+        exploiter_pool = ckpt.get("exploiter_pool", [])
         league_gen = int(ckpt.get("league_gen", len(league_pool)))
+        exploiter_gen = int(ckpt.get("exploiter_gen", len(exploiter_pool)))
         if stage == 4 and league_pool:
             opp_model.load_state_dict(league_pool[-1])
             opp_model.eval()
-        print(f"[RESUME] Retomando de update={start_upd}, steps={total_steps}, stage={STAGE_NAMES[stage]} (league={len(league_pool)})")
+        print(
+            f"[RESUME] Retomando de update={start_upd}, steps={total_steps}, stage={STAGE_NAMES[stage]} "
+            f"(league={len(league_pool)}, exploiters={len(exploiter_pool)})"
+        )
 
     initial_steps = total_steps
     params = sum(p.numel() for p in model.parameters())
     print(
-        f"Iniciando ThorvariumAlphaStarNet v2 ({params:,} params, 9 aim modes + Self-Play League) em device={device} "
-        f"(AMP={use_amp}, envs={num_envs}x{rollout_steps}={num_envs*rollout_steps}/upd, limite={minutes} min)"
+        f"Iniciando ThorvariumAlphaStarNet v3 ({params:,} params, 12x20 obs + Black Hole + 64 move bins + Main/Exploiter League) "
+        f"em device={device} (AMP={use_amp}, envs={num_envs}x{rollout_steps}={num_envs*rollout_steps}/upd, limite={minutes} min)"
     )
 
     env = NativeVecThorvariumEnv(num_envs=num_envs, threads=threads)
@@ -96,8 +111,11 @@ def train_gpu_league(
     def pick_league_opponent():
         if not league_pool:
             league_pool.append(_cpu_state_dict(model))
-        # 70% últimos 3 snapshots (mais fortes), 30% histórico (anti-esquecimento)
-        if len(league_pool) > 3 and rng_py.random() < 0.70:
+        u = rng_py.random()
+        # 25% Exploiters (caçadores de fraquezas), 50% últimos 3 snapshots do Main, 25% histórico
+        if exploiter_pool and u < 0.25:
+            snap = rng_py.choice(exploiter_pool)
+        elif len(league_pool) > 3 and u < 0.75:
             snap = rng_py.choice(league_pool[-3:])
         else:
             snap = rng_py.choice(league_pool)
@@ -107,14 +125,22 @@ def train_gpu_league(
     def save_checkpoint(upd_idx: int):
         torch.save(
             {
-                "version": 2,
+                "version": 3,
+                "feat_dim": model.feat_dim,
+                "d_model": model.d_model,
+                "n_layers": model.n_layers,
+                "move_bins": model.move_bins,
                 "state_dict": model.state_dict(),
                 "opt_state": opt.state_dict(),
+                "exploiter_state": exploiter_model.state_dict(),
+                "exp_opt_state": exp_opt.state_dict(),
                 "update": upd_idx,
                 "total_steps": total_steps,
                 "stage": stage,
                 "league_gen": league_gen,
+                "exploiter_gen": exploiter_gen,
                 "league_pool": league_pool[-MAX_LEAGUE_POOL:],
+                "exploiter_pool": exploiter_pool[-MAX_EXPLOITER_POOL:],
                 "params": params,
             },
             out_ckpt,
@@ -126,9 +152,24 @@ def train_gpu_league(
     try:
         upd = start_upd
         sp_upds_since_snap = 0
+        sp_cycle = 0
         while upd < start_upd + max_updates and time.time() < deadline:
             upd += 1
-            obs_buf = np.zeros((T, N, 12, 16), dtype=np.float32)
+            # In Stage 4, every 16 updates: 12 Main Agent updates + 4 Exploiter updates (hunting Main's weaknesses!)
+            is_exploiter_turn = (stage == 4) and ((sp_cycle % 16) >= 12)
+            active_model = exploiter_model if is_exploiter_turn else model
+            active_opt = exp_opt if is_exploiter_turn else opt
+            if is_exploiter_turn:
+                if (sp_cycle % 16) == 12:
+                    # Sync opponent to current Main Agent so Exploiter hunts Main's exact flaws
+                    opp_model.load_state_dict(_cpu_state_dict(model))
+                    opp_model.eval()
+                    if exploiter_gen == 0:
+                        exploiter_model.load_state_dict(_cpu_state_dict(model))
+            elif stage == 4 and (sp_cycle % 16) == 0:
+                pick_league_opponent()
+
+            obs_buf = np.zeros((T, N, 12, OBS_FEAT_DIM), dtype=np.float32)
             act_buf = np.zeros((T, N, 3, 4), dtype=np.int64)
             lp_buf = np.zeros((T, N), dtype=np.float32)
             rew_buf = np.zeros((T, N), dtype=np.float32)
@@ -136,11 +177,11 @@ def train_gpu_league(
             val_buf = np.zeros((T, N), dtype=np.float32)
             upd_wins, upd_eps = 0, 0
 
-            model.eval()
+            active_model.eval()
             for t in range(T):
                 obs_t = torch.from_numpy(obs_np).to(device, non_blocking=True)
                 with torch.no_grad(), torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                    act_t, lp_t, val_t = model.act(obs_t)
+                    act_t, lp_t, val_t = active_model.act(obs_t)
                 act_np = act_t.cpu().numpy()
 
                 if stage == 4:
@@ -167,7 +208,7 @@ def train_gpu_league(
                 obs_np = nxt_obs
 
             with torch.no_grad(), torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                last_val = model.value(torch.from_numpy(obs_np).to(device, non_blocking=True)).float().cpu().numpy()
+                last_val = active_model.value(torch.from_numpy(obs_np).to(device, non_blocking=True)).float().cpu().numpy()
 
             adv = np.zeros((T, N), dtype=np.float32)
             last_gae = np.zeros(N, dtype=np.float32)
@@ -181,13 +222,13 @@ def train_gpu_league(
             adv = (adv - adv.mean()) / (adv.std() + 1e-8)
 
             B = T * N
-            b_obs = torch.from_numpy(obs_buf.reshape(B, 12, 16)).to(device, non_blocking=True)
+            b_obs = torch.from_numpy(obs_buf.reshape(B, 12, OBS_FEAT_DIM)).to(device, non_blocking=True)
             b_act = torch.from_numpy(act_buf.reshape(B, 3, 4)).to(device, non_blocking=True)
             b_old_lp = torch.from_numpy(lp_buf.reshape(B)).to(device, non_blocking=True)
             b_adv = torch.from_numpy(adv.reshape(B)).to(device, non_blocking=True)
             b_ret = torch.from_numpy(ret.reshape(B)).to(device, non_blocking=True)
 
-            model.train()
+            active_model.train()
             mb_size = 512 if device.type == "cuda" else 256
             last_loss, last_kl, last_ent = 0.0, 0.0, 0.0
             for _ in range(4):
@@ -195,23 +236,23 @@ def train_gpu_league(
                 for start in range(0, B, mb_size):
                     idx = perm[start : start + mb_size]
                     with torch.amp.autocast(device_type=device.type, dtype=amp_dtype, enabled=use_amp):
-                        lp, ent, v = model.evaluate(b_obs[idx], b_act[idx])
+                        lp, ent, v = active_model.evaluate(b_obs[idx], b_act[idx])
                         log_ratio = lp - b_old_lp[idx]
                         ratio = torch.exp(log_ratio)
                         s1 = ratio * b_adv[idx]
                         s2 = torch.clamp(ratio, 0.8, 1.2) * b_adv[idx]
                         loss = -torch.min(s1, s2).mean() + 0.5 * ((v - b_ret[idx]) ** 2).mean() - 0.01 * ent.mean()
-                    opt.zero_grad(set_to_none=True)
+                    active_opt.zero_grad(set_to_none=True)
                     if scaler.is_enabled():
                         scaler.scale(loss).backward()
-                        scaler.unscale_(opt)
-                        nn.utils.clip_grad_norm_(model.parameters(), 0.5)
-                        scaler.step(opt)
+                        scaler.unscale_(active_opt)
+                        nn.utils.clip_grad_norm_(active_model.parameters(), 0.5)
+                        scaler.step(active_opt)
                         scaler.update()
                     else:
                         loss.backward()
-                        nn.utils.clip_grad_norm_(model.parameters(), 0.5)
-                        opt.step()
+                        nn.utils.clip_grad_norm_(active_model.parameters(), 0.5)
+                        active_opt.step()
                     last_loss = float(loss.item())
                     last_kl = float(((ratio - 1.0) - log_ratio).mean().item())
                     last_ent = float(ent.mean().item())
@@ -219,17 +260,17 @@ def train_gpu_league(
             elapsed = time.time() - t0
             sps = int((total_steps - initial_steps) / max(0.01, elapsed))
             wr = (upd_wins / max(1, upd_eps)) * 100.0
+            role_tag = f"exploiter_e{exploiter_gen}" if is_exploiter_turn else (f"selfplay_g{league_gen}" if stage == 4 else STAGE_NAMES[stage])
             writer.writerow([
-                upd, total_steps, round(elapsed, 1), sps, STAGE_NAMES[stage], league_gen,
+                upd, total_steps, round(elapsed, 1), sps, role_tag, league_gen,
                 upd_eps, round(wr, 2), round(float(rew_buf.mean()), 4),
                 round(last_loss, 4), round(last_kl, 4), round(last_ent, 3),
             ])
             csv_f.flush()
 
             if upd == 1 or upd % 5 == 0 or upd == start_upd + max_updates:
-                tag = f"selfplay_g{league_gen}" if stage == 4 else STAGE_NAMES[stage]
                 print(
-                    f"[AlphaStar-PPO upd {upd} | {tag}] steps={total_steps:,} ({sps:,}/s) "
+                    f"[AlphaStar-v3 upd {upd} | {role_tag}] steps={total_steps:,} ({sps:,}/s) "
                     f"eps={upd_eps} winrate={wr:.1f}% loss={last_loss:.3f} kl={last_kl:.4f} ent={last_ent:.2f} elapsed={elapsed:.1f}s"
                 )
 
@@ -240,23 +281,33 @@ def train_gpu_league(
                 if stage == 4:
                     league_gen += 1
                     league_pool.append(_cpu_state_dict(model))
+                    exploiter_model.load_state_dict(_cpu_state_dict(model))
                     pick_league_opponent()
                     save_checkpoint(upd)
                 obs_np = env.reset(opp_mode=min(stage, 3), base_seed=seed_ctr)
                 seed_ctr += N
             elif stage == 4:
-                sp_upds_since_snap += 1
-                if (upd_eps >= 40 and wr >= 58.0 and sp_upds_since_snap >= 5) or sp_upds_since_snap >= 25:
-                    league_gen += 1
-                    league_pool.append(_cpu_state_dict(model))
-                    if len(league_pool) > MAX_LEAGUE_POOL:
-                        league_pool.pop(0)
-                    pick_league_opponent()
-                    sp_upds_since_snap = 0
-                    save_checkpoint(upd)
-                    print(f">>> [LEAGUE] Novo snapshot gen={league_gen} salvo (pool={len(league_pool)}, wr={wr:.1f}%)!")
-                elif upd % 5 == 0:
-                    pick_league_opponent()
+                sp_cycle += 1
+                if is_exploiter_turn:
+                    if upd_eps >= 25 and wr >= 52.0:
+                        exploiter_gen += 1
+                        exploiter_pool.append(_cpu_state_dict(exploiter_model))
+                        if len(exploiter_pool) > MAX_EXPLOITER_POOL:
+                            exploiter_pool.pop(0)
+                        print(f">>> [EXPLOITER] Fraqueza encontrada (wr={wr:.1f}% vs Main)! Exploiter e{exploiter_gen} adicionado à Liga (pool={len(exploiter_pool)})")
+                else:
+                    sp_upds_since_snap += 1
+                    if (upd_eps >= 40 and wr >= 58.0 and sp_upds_since_snap >= 5) or sp_upds_since_snap >= 25:
+                        league_gen += 1
+                        league_pool.append(_cpu_state_dict(model))
+                        if len(league_pool) > MAX_LEAGUE_POOL:
+                            league_pool.pop(0)
+                        pick_league_opponent()
+                        sp_upds_since_snap = 0
+                        save_checkpoint(upd)
+                        print(f">>> [LEAGUE] Novo snapshot gen={league_gen} salvo (pool={len(league_pool)}, exploiters={len(exploiter_pool)}, wr={wr:.1f}%)!")
+                    elif upd % 5 == 0:
+                        pick_league_opponent()
 
             if time.time() - last_ckpt_t >= 180.0 or (stage < 4 and wr > best_stage_wr + 5.0):
                 best_stage_wr = max(best_stage_wr, wr)

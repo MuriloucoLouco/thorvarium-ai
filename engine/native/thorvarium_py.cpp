@@ -76,6 +76,7 @@ static constexpr double GRAN_EXP_SCALES[11] = {
 };
 static constexpr AABB AUTODESTRUCT_BOUNDS = {-48.5, 48.5, -48.5, 48.5};
 static constexpr AABB EMP_BOUNDS = {-50.5, 69.65, -61.2, 58.95};
+static constexpr AABB BH_BOUNDS = {-29.5, 29.5, -29.5, 29.5};
 struct AstFrameSpec { double sx, sy, tx, ty; };
 static constexpr AstFrameSpec AST_FRAMES[6] = {
   {1.0, 1.0, 16.05, 17.1}, {1.0, 1.0, 16.05, 17.1},
@@ -126,12 +127,17 @@ struct Ship {
   double hp, max_hp, speed, x, y, prev_x, prev_y, rotation;
   bool alive, shield, cloaked, can_cloak, disabled;
   int exploding_ticks;
+  double prev_dx, prev_dy, prev_hp;
+  int last_arma;
 };
 
 struct Asteroid { double x, y; int frame; AABB aabb; };
 
 struct State {
   int round, outcome, cenario, n_asteroids;
+  bool has_bh;
+  double bh_x, bh_y;
+  AABB bh_aabb;
   Asteroid asteroids[6];
   Ship ships[7];
 };
@@ -162,9 +168,16 @@ inline void trigger_atualiza_energia(Ship& s) {
   if (!(0.0 < (s.hp / s.max_hp) * 100.0) && s.exploding_ticks == 0) s.exploding_ticks = 1;
 }
 
-void resolve_turn(State& st, const Move moves[7]) {
+void resolve_turn(State& st, const Move moves[7], Rng* bh_rng = nullptr) {
   double dx[7] = {0}, dy[7] = {0}, ord_tx[7] = {0}, ord_ty[7] = {0};
   int ord_arma[7] = {0};
+  for (int i = 1; i <= 6; ++i) {
+    if (st.ships[i].alive) {
+      st.ships[i].prev_dx = st.ships[i].x - st.ships[i].prev_x;
+      st.ships[i].prev_dy = st.ships[i].y - st.ships[i].prev_y;
+      st.ships[i].prev_hp = st.ships[i].hp;
+    }
+  }
   struct Torpedo { int shooter; double x, y, rotation, scale, bola_y, dano; bool active; };
   struct Granada { int shooter; double x, y, rotation, bola_y, vgranada, dano; uint8_t hit_mask; int exploding_frame; bool active; };
   struct Laser { int shooter; double x, y, p2x, p2y, rotation, dano; bool active; };
@@ -292,6 +305,18 @@ void resolve_turn(State& st, const Move moves[7]) {
       if (st.cenario == 1 && st.n_asteroids > 1) {
         for (int k = 1; k < st.n_asteroids; ++k) if (aabb_intersects(ci, st.asteroids[k].aabb)) { si.hp -= DANOASTEROIDE; trigger_atualiza_energia(si); }
       }
+      if (st.cenario == 2 && st.has_bh && aabb_intersects(ci, st.bh_aabb)) {
+        // Black hole teleport to a random safe position inside the arena
+        if (bh_rng) {
+          si.x = std::round(ARENA_MIN_X + 30.0 + bh_rng->next() * (ARENA_WIDTH - 60.0));
+          si.y = std::round(ARENA_MIN_Y + 30.0 + bh_rng->next() * (ARENA_HEIGHT - 60.0));
+        } else {
+          si.x = ARENA_MIN_X + ARENA_WIDTH * 0.5;
+          si.y = ARENA_MIN_Y + ARENA_HEIGHT * 0.5;
+        }
+        dx[i] = 0.0;
+        dy[i] = 0.0;
+      }
     }
     advance_exp();
   }
@@ -335,6 +360,9 @@ void resolve_turn(State& st, const Move moves[7]) {
   }
   for (int i = 1; i <= 6; ++i) if (st.ships[i].alive && st.ships[i].exploding_ticks > 0) { st.ships[i].alive = false; if (st.ships[i].hp < 0) st.ships[i].hp = 0; }
 
+  for (int i = 1; i <= 6; ++i) {
+    if (st.ships[i].alive) st.ships[i].last_arma = ord_arma[i];
+  }
   int m1 = 0, m2 = 0;
   for (int i = 1; i <= 3; ++i) if (!st.ships[i].alive) m1++;
   for (int i = 3; i <= 6; ++i) if (!st.ships[i].alive) m2++;
@@ -358,11 +386,12 @@ struct VecPool {
   std::vector<EnvSlot> envs;
 };
 
-static const int PRESET_LOADOUTS[5][3][3] = {
-  {{3, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_SHIELD}},
+static const int PRESET_LOADOUTS[6][3][3] = {
+  {{4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}},
+  {{4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_SHIELD}},
   {{2, W_EMP, W_TORPEDO}, {3, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_SHIELD}},
   {{2, W_CLOAK, W_TORPEDO}, {3, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}},
-  {{5, W_LASER, W_GRENADE}, {3, W_TORPEDO, W_LASER}, {3, W_TORPEDO, W_SHIELD}},
+  {{3, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_SHIELD}},
   {{5, W_LASER, W_GRENADE}, {5, W_LASER, W_GRENADE}, {5, W_LASER, W_GRENADE}},
 };
 
@@ -377,7 +406,8 @@ void reset_env_slot(EnvSlot& slot, uint32_t seed, int opp_mode, int team) {
   std::memset(&st, 0, sizeof(State));
   st.round = 1;
   st.outcome = 0;
-  st.cenario = (slot.rng.next() < 0.72) ? 0 : 1;
+  const double sc_u = slot.rng.next();
+  st.cenario = (sc_u < 0.55) ? 0 : ((sc_u < 0.85) ? 1 : 2);
   if (st.cenario == 1) {
     st.n_asteroids = slot.rng.rand_int(3, 5);
     for (int k = 0; k < st.n_asteroids; ++k) {
@@ -387,9 +417,14 @@ void reset_env_slot(EnvSlot& slot, uint32_t seed, int opp_mode, int team) {
       const auto& af = AST_FRAMES[fr];
       st.asteroids[k] = {ax, ay, fr, {ax + af.tx, ax + af.tx + 95.5 * af.sx, ay + af.ty, ay + af.ty + 71.6 * af.sy}};
     }
+  } else if (st.cenario == 2) {
+    st.has_bh = true;
+    st.bh_x = slot.rng.rand_int(180, 500);
+    st.bh_y = slot.rng.rand_int(140, 390);
+    st.bh_aabb = {st.bh_x + BH_BOUNDS.xmin, st.bh_x + BH_BOUNDS.xmax, st.bh_y + BH_BOUNDS.ymin, st.bh_y + BH_BOUNDS.ymax};
   }
-  const int l1 = slot.rng.rand_int(0, 4);
-  const int l2 = (opp_mode >= 3 && slot.rng.next() < 0.45) ? 4 : slot.rng.rand_int(0, 4);
+  const int l1 = slot.rng.rand_int(0, 5);
+  const int l2 = (opp_mode >= 3 && slot.rng.next() < 0.40) ? 5 : slot.rng.rand_int(0, 5);
   for (int i = 1; i <= 6; ++i) {
     const int tm = (i <= 3) ? 1 : 2;
     const int idx = (i - 1) % 3;
@@ -399,30 +434,35 @@ void reset_env_slot(EnvSlot& slot, uint32_t seed, int opp_mode, int team) {
       i, tm, m, PRESET_LOADOUTS[lid][idx][1], PRESET_LOADOUTS[lid][idx][2],
       MODEL_SPECS[m].max_hp, MODEL_SPECS[m].max_hp, MODEL_SPECS[m].speed,
       SPAWN_X[i], SPAWN_Y[i], SPAWN_X[i], SPAWN_Y[i], (tm == 1) ? 315.0 : 135.0,
-      true, false, false, true, false, 0
+      true, false, false, true, false, 0,
+      0.0, 0.0, MODEL_SPECS[m].max_hp, W_NONE
     };
   }
 }
 
-void write_obs_12x16(const EnvSlot& slot, float* out) {
-  std::memset(out, 0, sizeof(float) * 12 * 16);
+static constexpr int OBS_FEAT_DIM = 20;
+static constexpr int OBS_FLAT = 12 * OBS_FEAT_DIM; // 240 floats
+
+void write_obs_12x20(const EnvSlot& slot, float* out) {
+  std::memset(out, 0, sizeof(float) * OBS_FLAT);
   const State& st = slot.st;
   const double flip = (slot.team == 2) ? -1.0 : 1.0;
   const double cx = ARENA_MIN_X + ARENA_WIDTH * 0.5;
   const double cy = ARENA_MIN_Y + ARENA_HEIGHT * 0.5;
   const double hw = ARENA_WIDTH * 0.5;
   const double hh = ARENA_HEIGHT * 0.5;
+  const float r_norm = static_cast<float>(std::min(1.0, st.round / 30.0));
 
   const int own_base = (slot.team == 1) ? 1 : 4;
   const int opp_base = (slot.team == 1) ? 4 : 1;
 
   auto write_ship = [&](int tok, const Ship& s, bool is_enemy) {
     if (!s.alive) return;
-    float* p = out + tok * 16;
+    float* p = out + tok * OBS_FEAT_DIM;
     const double sx = (is_enemy && s.cloaked) ? s.prev_x : s.x;
     const double sy = (is_enemy && s.cloaked) ? s.prev_y : s.y;
-    p[0] = 1.0f; // present
-    p[1] = is_enemy ? -1.0f : 1.0f; // entity type: +1 own, -1 enemy, 0 hazard
+    p[0] = 1.0f;
+    p[1] = is_enemy ? -1.0f : 1.0f;
     p[2] = static_cast<float>(std::max(0.0, s.hp) / std::max(1.0, s.max_hp));
     p[3] = static_cast<float>(((sx - cx) / hw) * flip);
     p[4] = static_cast<float>(((sy - cy) / hh) * flip);
@@ -436,7 +476,12 @@ void write_obs_12x16(const EnvSlot& slot, float* out) {
     p[12] = (s.arma1 == W_GRENADE || s.arma2 == W_GRENADE) ? 1.0f : 0.0f;
     p[13] = (s.arma1 == W_EMP || s.arma2 == W_EMP) ? 1.0f : 0.0f;
     p[14] = (s.arma1 == W_SHIELD || s.arma2 == W_SHIELD) ? 1.0f : 0.0f;
-    p[15] = static_cast<float>(std::min(1.0, st.round / 30.0));
+    p[15] = r_norm;
+    // v3 temporal features: previous velocity, last weapon fired, recent HP delta
+    p[16] = static_cast<float>((s.prev_dx / 360.0) * flip);
+    p[17] = static_cast<float>((s.prev_dy / 360.0) * flip);
+    p[18] = static_cast<float>(s.last_arma / 8.0);
+    p[19] = static_cast<float>((s.hp - s.prev_hp) / std::max(1.0, s.max_hp));
   };
 
   for (int i = 0; i < 3; ++i) {
@@ -445,15 +490,23 @@ void write_obs_12x16(const EnvSlot& slot, float* out) {
   }
   if (st.cenario == 1) {
     for (int k = 1; k < st.n_asteroids && k <= 5; ++k) {
-      float* p = out + (6 + (k - 1)) * 16;
+      float* p = out + (6 + (k - 1)) * OBS_FEAT_DIM;
       const double ax = (st.asteroids[k].aabb.xmin + st.asteroids[k].aabb.xmax) * 0.5;
       const double ay = (st.asteroids[k].aabb.ymin + st.asteroids[k].aabb.ymax) * 0.5;
       p[0] = 1.0f;
-      p[1] = 0.0f; // obstacle
+      p[1] = 0.0f; // asteroid
       p[3] = static_cast<float>(((ax - cx) / hw) * flip);
       p[4] = static_cast<float>(((ay - cy) / hh) * flip);
-      p[15] = static_cast<float>(std::min(1.0, st.round / 30.0));
+      p[15] = r_norm;
     }
+  } else if (st.cenario == 2 && st.has_bh) {
+    // 12th token (index 11): Black Hole hazard
+    float* p = out + 11 * OBS_FEAT_DIM;
+    p[0] = 1.0f;
+    p[1] = 0.5f; // distinct entity type for black hole
+    p[3] = static_cast<float>(((st.bh_x - cx) / hw) * flip);
+    p[4] = static_cast<float>(((st.bh_y - cy) / hh) * flip);
+    p[15] = r_norm;
   }
 }
 
@@ -528,12 +581,14 @@ void decode_agent_actions(const State& st, int team, const int32_t* act_12, Move
       out[sid] = {sid, std::round(s.x), std::round(s.y), std::round(s.rotation), W_NONE, std::round(s.x), std::round(s.y), true};
       continue;
     }
-    const int bin = std::clamp(act_12[k * 4 + 0], 0, 31);
+    const int bin = std::clamp(act_12[k * 4 + 0], 0, 63);
     const int ti = std::clamp(act_12[k * 4 + 1], 0, 2);
     const int ws = std::clamp(act_12[k * 4 + 2], 0, 1);
     const int am = std::clamp(act_12[k * 4 + 3], 0, 8);
 
-    const double rad = (bin >= 16) ? 0.88 : 0.45;
+    // 64 polar bins: 4 rings (0.20, 0.45, 0.72, 0.96) x 16 angles
+    static constexpr double RINGS[4] = {0.20, 0.45, 0.72, 0.96};
+    const double rad = RINGS[bin / 16];
     const double ang = ((bin % 16) / 16.0) * 2.0 * PI;
     double nx = std::clamp(s.x + std::cos(ang) * rad * flip * s.speed, ARENA_MIN_X, ARENA_MAX_X);
     double ny = std::clamp(s.y + std::sin(ang) * rad * flip * s.speed, ARENA_MIN_Y, ARENA_MAX_Y);
@@ -603,7 +658,7 @@ THORPY_API void vec_reset(void* handle, int opp_mode, uint32_t base_seed, float*
   #pragma omp parallel for schedule(static) if(pool->threads > 1) num_threads(pool->threads)
   for (int i = 0; i < pool->num_envs; ++i) {
     thorpy::reset_env_slot(pool->envs[i], base_seed + static_cast<uint32_t>(i) * 17u, opp_mode, (i % 2 == 0) ? 1 : 2);
-    thorpy::write_obs_12x16(pool->envs[i], obs_out + i * 192);
+    thorpy::write_obs_12x20(pool->envs[i], obs_out + i * thorpy::OBS_FLAT);
   }
 }
 
@@ -613,7 +668,7 @@ THORPY_API void vec_get_opp_obs(void* handle, float* opp_obs_out) {
   for (int i = 0; i < pool->num_envs; ++i) {
     thorpy::EnvSlot opp_view = pool->envs[i];
     opp_view.team = (opp_view.team == 1) ? 2 : 1;
-    thorpy::write_obs_12x16(opp_view, opp_obs_out + i * 192);
+    thorpy::write_obs_12x20(opp_view, opp_obs_out + i * thorpy::OBS_FLAT);
   }
 }
 
@@ -644,7 +699,7 @@ THORPY_API void vec_step(
     for (int s = 0; s <= 6; ++s) combined[s].present = false;
     thorpy::decode_agent_actions(slot.st, tm, actions_in + i * 12, combined);
     thorpy::build_bot_opponent_moves(slot.st, opp_tm, opp_mode, slot.rng, combined);
-    thorpy::resolve_turn(slot.st, combined);
+    thorpy::resolve_turn(slot.st, combined, &slot.rng);
 
     double hp_own_1 = 0.0, hp_opp_1 = 0.0;
     for (int s = 1; s <= 6; ++s) if (slot.st.ships[s].alive) {
@@ -661,7 +716,7 @@ THORPY_API void vec_step(
       thorpy::reset_env_slot(slot, next_seed_base + static_cast<uint32_t>(i) * 31u, opp_mode, (tm == 1) ? 2 : 1);
     }
 
-    thorpy::write_obs_12x16(slot, obs_out + i * 192);
+    thorpy::write_obs_12x20(slot, obs_out + i * thorpy::OBS_FLAT);
     rew_out[i] = reward;
     done_out[i] = done ? 1 : 0;
     win_out[i] = win;
@@ -695,7 +750,7 @@ THORPY_API void vec_step_selfplay(
     for (int s = 0; s <= 6; ++s) combined[s].present = false;
     thorpy::decode_agent_actions(slot.st, tm, own_actions_in + i * 12, combined);
     thorpy::decode_agent_actions(slot.st, opp_tm, opp_actions_in + i * 12, combined);
-    thorpy::resolve_turn(slot.st, combined);
+    thorpy::resolve_turn(slot.st, combined, &slot.rng);
 
     double hp_own_1 = 0.0, hp_opp_1 = 0.0;
     for (int s = 1; s <= 6; ++s) if (slot.st.ships[s].alive) {
@@ -712,7 +767,7 @@ THORPY_API void vec_step_selfplay(
       thorpy::reset_env_slot(slot, next_seed_base + static_cast<uint32_t>(i) * 31u, 3, (tm == 1) ? 2 : 1);
     }
 
-    thorpy::write_obs_12x16(slot, obs_out + i * 192);
+    thorpy::write_obs_12x20(slot, obs_out + i * thorpy::OBS_FLAT);
     rew_out[i] = reward;
     done_out[i] = done ? 1 : 0;
     win_out[i] = win;

@@ -57,8 +57,8 @@ class NativeVecThorvariumEnv:
 
         self.num_envs = num_envs
         self.handle = self.lib.vec_create(num_envs, threads)
-        self.obs = np.zeros((num_envs, 12, 16), dtype=np.float32)
-        self.opp_obs = np.zeros((num_envs, 12, 16), dtype=np.float32)
+        self.obs = np.zeros((num_envs, 12, 20), dtype=np.float32)
+        self.opp_obs = np.zeros((num_envs, 12, 20), dtype=np.float32)
         self.rew = np.zeros((num_envs,), dtype=np.float32)
         self.done = np.zeros((num_envs,), dtype=np.int32)
         self.win = np.zeros((num_envs,), dtype=np.int32)
