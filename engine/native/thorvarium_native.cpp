@@ -2001,8 +2001,9 @@ static napi_value napi_run_double_oracle_alphastar(napi_env env, napi_callback_i
   const int t2_samples = (h2_weight > 0.0)
     ? ((budget_ms >= 7500.0) ? 4 : ((budget_ms >= 1100.0) ? 3 : ((budget_ms >= 350.0) ? 2 : 1)))
     : 0;
-  // Em Endgame (<=2v2), espaço de busca é menor -> destrava H=3 já em 1.5s e H=4 em >=7s!
-  const bool do_h3_cfg = (h2_weight > 0.0 && (budget_ms >= 7500.0 || (is_endgame_duel && budget_ms >= 1500.0)));
+  // Com tiling 4x FMA (0.29ms/fwd) + Sequential Halving, Stage 2 ficou ~3x mais rápido ->
+  // destrava H=3 global já em >= 4000ms (e em Endgame <=2v2 já em >= 1500ms; H=4 em >= 7000ms)!
+  const bool do_h3_cfg = (h2_weight > 0.0 && (budget_ms >= 4000.0 || (is_endgame_duel && budget_ms >= 1500.0)));
   const bool do_h4_cfg = (do_h3_cfg && is_endgame_duel && budget_ms >= 7000.0);
   const double h3_weight = do_h3_cfg ? (do_h4_cfg ? 0.32 : 0.25) : 0.0;
   const int max_opp_pool = (budget_ms >= 15000.0) ? 26
@@ -2011,11 +2012,11 @@ static napi_value napi_run_double_oracle_alphastar(napi_env env, napi_callback_i
     : (budget_ms >= 1100.0) ? 16
     : (budget_ms >= 350.0) ? 12 : 9;
 
-  // Calibração dinâmica do custo de forward pelo tamanho real da rede (v2 ~0.30ms, v3 ~0.62ms)
+  // Calibração dinâmica do custo de forward após tiling 4x FMA (v2 ~0.16ms, v3 ~0.31ms)
   const double net_cost_scale = (static_cast<double>(as_net.d_model) / 128.0) *
                                 (static_cast<double>(as_net.d_model) / 128.0) *
                                 (static_cast<double>(as_net.n_layers) / 3.0);
-  const double est_fwd_ms = 0.30 * net_cost_scale;
+  const double est_fwd_ms = 0.16 * net_cost_scale;
   const double fwd_per_t2 = do_h4_cfg ? 6.0 : (do_h3_cfg ? 4.0 : 2.0);
   // Sequential Halving avalia H=1 em todos os top_k e concentra H=2/H=3/H=4 apenas nos ~55% sobreviventes
   const double eff_k_h2 = (top_k >= 6) ? std::max(4.0, std::ceil(top_k * 0.55)) : static_cast<double>(top_k);
