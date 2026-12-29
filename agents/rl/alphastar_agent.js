@@ -71,11 +71,11 @@ function sample_alphastar_seeds(eng, team, net, count, rng) {
   if (!net || count <= 0) return [];
   const fwd = fast_alphastar_forward(eng, team, net);
   const plans = [];
-  // Semente 0: saída greedy (argmax) da rede AlphaStar
-  plans.push(decode_alphastar_plan(eng, team, fwd, { temp: 0.0, rng: null }));
+  // Semente 0: saída greedy (argmax) da rede AlphaStar (já coordenada em v4)
+  plans.push(decode_alphastar_plan(eng, team, fwd, { temp: 0.0, rng: null, net }));
   for (let i = 1; i < count; i += 1) {
     const temp = i <= 3 ? 0.65 : 1.0;
-    plans.push(decode_alphastar_plan(eng, team, fwd, { temp, rng }));
+    plans.push(decode_alphastar_plan(eng, team, fwd, { temp, rng, net }));
   }
   return plans;
 }
@@ -102,7 +102,7 @@ function create_alphastar_pure_agent({
       const r = rng || mulberry32(seed || 1);
       if (!net) return [];
       const fwd = fast_alphastar_forward(eng, team, net);
-      return decode_alphastar_plan(eng, team, fwd, { temp, rng: temp > 0 ? r : null });
+      return decode_alphastar_plan(eng, team, fwd, { temp, rng: temp > 0 ? r : null, net });
     },
   };
 }

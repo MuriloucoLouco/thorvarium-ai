@@ -1,0 +1,553 @@
+{
+  "version": 4,
+  "use_coord": true,
+  "update": 4629,
+  "total_steps": 18960384,
+  "stage": 4,
+  "league_gen": 223,
+  "params": 877687,
+  "bin_file": "alphastar_v4.bin",
+  "tensors": {
+    "slot_emb": {
+      "offset": 0,
+      "shape": [
+        1,
+        12,
+        160
+      ],
+      "len": 1920
+    },
+    "in_proj.0.weight": {
+      "offset": 1920,
+      "shape": [
+        160,
+        20
+      ],
+      "len": 3200
+    },
+    "in_proj.0.bias": {
+      "offset": 5120,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "in_proj.1.weight": {
+      "offset": 5280,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "in_proj.1.bias": {
+      "offset": 5440,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.0.self_attn.in_proj_weight": {
+      "offset": 5600,
+      "shape": [
+        480,
+        160
+      ],
+      "len": 76800
+    },
+    "encoder.layers.0.self_attn.in_proj_bias": {
+      "offset": 82400,
+      "shape": [
+        480
+      ],
+      "len": 480
+    },
+    "encoder.layers.0.self_attn.out_proj.weight": {
+      "offset": 82880,
+      "shape": [
+        160,
+        160
+      ],
+      "len": 25600
+    },
+    "encoder.layers.0.self_attn.out_proj.bias": {
+      "offset": 108480,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.0.linear1.weight": {
+      "offset": 108640,
+      "shape": [
+        320,
+        160
+      ],
+      "len": 51200
+    },
+    "encoder.layers.0.linear1.bias": {
+      "offset": 159840,
+      "shape": [
+        320
+      ],
+      "len": 320
+    },
+    "encoder.layers.0.linear2.weight": {
+      "offset": 160160,
+      "shape": [
+        160,
+        320
+      ],
+      "len": 51200
+    },
+    "encoder.layers.0.linear2.bias": {
+      "offset": 211360,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.0.norm1.weight": {
+      "offset": 211520,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.0.norm1.bias": {
+      "offset": 211680,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.0.norm2.weight": {
+      "offset": 211840,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.0.norm2.bias": {
+      "offset": 212000,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.1.self_attn.in_proj_weight": {
+      "offset": 212160,
+      "shape": [
+        480,
+        160
+      ],
+      "len": 76800
+    },
+    "encoder.layers.1.self_attn.in_proj_bias": {
+      "offset": 288960,
+      "shape": [
+        480
+      ],
+      "len": 480
+    },
+    "encoder.layers.1.self_attn.out_proj.weight": {
+      "offset": 289440,
+      "shape": [
+        160,
+        160
+      ],
+      "len": 25600
+    },
+    "encoder.layers.1.self_attn.out_proj.bias": {
+      "offset": 315040,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.1.linear1.weight": {
+      "offset": 315200,
+      "shape": [
+        320,
+        160
+      ],
+      "len": 51200
+    },
+    "encoder.layers.1.linear1.bias": {
+      "offset": 366400,
+      "shape": [
+        320
+      ],
+      "len": 320
+    },
+    "encoder.layers.1.linear2.weight": {
+      "offset": 366720,
+      "shape": [
+        160,
+        320
+      ],
+      "len": 51200
+    },
+    "encoder.layers.1.linear2.bias": {
+      "offset": 417920,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.1.norm1.weight": {
+      "offset": 418080,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.1.norm1.bias": {
+      "offset": 418240,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.1.norm2.weight": {
+      "offset": 418400,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.1.norm2.bias": {
+      "offset": 418560,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.2.self_attn.in_proj_weight": {
+      "offset": 418720,
+      "shape": [
+        480,
+        160
+      ],
+      "len": 76800
+    },
+    "encoder.layers.2.self_attn.in_proj_bias": {
+      "offset": 495520,
+      "shape": [
+        480
+      ],
+      "len": 480
+    },
+    "encoder.layers.2.self_attn.out_proj.weight": {
+      "offset": 496000,
+      "shape": [
+        160,
+        160
+      ],
+      "len": 25600
+    },
+    "encoder.layers.2.self_attn.out_proj.bias": {
+      "offset": 521600,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.2.linear1.weight": {
+      "offset": 521760,
+      "shape": [
+        320,
+        160
+      ],
+      "len": 51200
+    },
+    "encoder.layers.2.linear1.bias": {
+      "offset": 572960,
+      "shape": [
+        320
+      ],
+      "len": 320
+    },
+    "encoder.layers.2.linear2.weight": {
+      "offset": 573280,
+      "shape": [
+        160,
+        320
+      ],
+      "len": 51200
+    },
+    "encoder.layers.2.linear2.bias": {
+      "offset": 624480,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.2.norm1.weight": {
+      "offset": 624640,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.2.norm1.bias": {
+      "offset": 624800,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.2.norm2.weight": {
+      "offset": 624960,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.2.norm2.bias": {
+      "offset": 625120,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.3.self_attn.in_proj_weight": {
+      "offset": 625280,
+      "shape": [
+        480,
+        160
+      ],
+      "len": 76800
+    },
+    "encoder.layers.3.self_attn.in_proj_bias": {
+      "offset": 702080,
+      "shape": [
+        480
+      ],
+      "len": 480
+    },
+    "encoder.layers.3.self_attn.out_proj.weight": {
+      "offset": 702560,
+      "shape": [
+        160,
+        160
+      ],
+      "len": 25600
+    },
+    "encoder.layers.3.self_attn.out_proj.bias": {
+      "offset": 728160,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.3.linear1.weight": {
+      "offset": 728320,
+      "shape": [
+        320,
+        160
+      ],
+      "len": 51200
+    },
+    "encoder.layers.3.linear1.bias": {
+      "offset": 779520,
+      "shape": [
+        320
+      ],
+      "len": 320
+    },
+    "encoder.layers.3.linear2.weight": {
+      "offset": 779840,
+      "shape": [
+        160,
+        320
+      ],
+      "len": 51200
+    },
+    "encoder.layers.3.linear2.bias": {
+      "offset": 831040,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.3.norm1.weight": {
+      "offset": 831200,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.3.norm1.bias": {
+      "offset": 831360,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.3.norm2.weight": {
+      "offset": 831520,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "encoder.layers.3.norm2.bias": {
+      "offset": 831680,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "out_norm.weight": {
+      "offset": 831840,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "out_norm.bias": {
+      "offset": 832000,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "coord_move_emb.weight": {
+      "offset": 832160,
+      "shape": [
+        64,
+        16
+      ],
+      "len": 1024
+    },
+    "coord_tgt_emb.weight": {
+      "offset": 833184,
+      "shape": [
+        3,
+        8
+      ],
+      "len": 24
+    },
+    "coord_wep_emb.weight": {
+      "offset": 833208,
+      "shape": [
+        2,
+        4
+      ],
+      "len": 8
+    },
+    "coord_aim_emb.weight": {
+      "offset": 833216,
+      "shape": [
+        9,
+        8
+      ],
+      "len": 72
+    },
+    "coord_proj.weight": {
+      "offset": 833288,
+      "shape": [
+        160,
+        36
+      ],
+      "len": 5760
+    },
+    "coord_proj.bias": {
+      "offset": 839048,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "move_head.weight": {
+      "offset": 839208,
+      "shape": [
+        64,
+        160
+      ],
+      "len": 10240
+    },
+    "move_head.bias": {
+      "offset": 849448,
+      "shape": [
+        64
+      ],
+      "len": 64
+    },
+    "tgt_head.weight": {
+      "offset": 849512,
+      "shape": [
+        3,
+        160
+      ],
+      "len": 480
+    },
+    "tgt_head.bias": {
+      "offset": 849992,
+      "shape": [
+        3
+      ],
+      "len": 3
+    },
+    "wep_head.weight": {
+      "offset": 849995,
+      "shape": [
+        2,
+        160
+      ],
+      "len": 320
+    },
+    "wep_head.bias": {
+      "offset": 850315,
+      "shape": [
+        2
+      ],
+      "len": 2
+    },
+    "aim_head.weight": {
+      "offset": 850317,
+      "shape": [
+        9,
+        160
+      ],
+      "len": 1440
+    },
+    "aim_head.bias": {
+      "offset": 851757,
+      "shape": [
+        9
+      ],
+      "len": 9
+    },
+    "value_head.0.weight": {
+      "offset": 851766,
+      "shape": [
+        160,
+        160
+      ],
+      "len": 25600
+    },
+    "value_head.0.bias": {
+      "offset": 877366,
+      "shape": [
+        160
+      ],
+      "len": 160
+    },
+    "value_head.2.weight": {
+      "offset": 877526,
+      "shape": [
+        1,
+        160
+      ],
+      "len": 160
+    },
+    "value_head.2.bias": {
+      "offset": 877686,
+      "shape": [
+        1
+      ],
+      "len": 1
+    }
+  }
+}

@@ -44,6 +44,7 @@ node scripts/bench_alphastar_scaling.js
 node scripts/bench_grand_elo.js 3
 node scripts/bench_deep_ladder.js
 npm run bench:v3 -- --v3 models/alphastar_v3.json
+npm run bench:v4 -- --v4 models/alphastar_v4.json --v3 models/alphastar_v3.json
 
 # Treinamentos paralelos em CPU multi-core (exportam modelos leves em models/)
 npm run train:es -- --gens 6 --pop 16 --pairs 2

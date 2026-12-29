@@ -28,9 +28,16 @@ def export_checkpoint(
     os.makedirs(os.path.dirname(out_bin) or ".", exist_ok=True)
     flat.tofile(out_bin)
     in_w = sd.get("in_proj.0.weight")
-    inferred_ver = 3 if (in_w is not None and int(in_w.shape[1]) >= 20) else 2
+    has_coord = "coord_proj.weight" in sd
+    if has_coord:
+        inferred_ver = 4
+    elif in_w is not None and int(in_w.shape[1]) >= 20:
+        inferred_ver = 3
+    else:
+        inferred_ver = 2
     meta = {
         "version": int(ck.get("version", inferred_ver)),
+        "use_coord": bool(has_coord),
         "update": int(ck.get("update", 0)),
         "total_steps": int(ck.get("total_steps", 0)),
         "stage": int(ck.get("stage", 0)),

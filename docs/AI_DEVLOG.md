@@ -275,10 +275,10 @@ A barreira dos **2000+ Elo** foi ultrapassada rodando **100% em CPU** em ~1,3s/t
    - **Tiling 4× FMA AVX2 + tanh-GELU rápido em `alphastar_cpp.hpp`:** latência do Transformer `v3` (870k params) caiu de **`0,474 ms` → `0,292 ms/eval`** (**+62% mais rápido**, igualando a velocidade do antigo `v2` de 424k params!).
    - **Escada definitiva de alta precisão (360 partidas, `±108–154` Glicko-2, `scripts/bench_accurate_ladder.js`):**
      - `legacy-dificil` (`1000`) → `hardcore` (`1490`) → `v3-pure` (`1726`) → `nnue-v5` (`1749`) → **`v3-100ms` (`2071`)** → **`v3-500ms` (`2246`, `73,8%` vs `100 ms`)** → **`v3-2000ms` (`2384 Elo` / `2445 ± 118` Glicko-2, `71,9%` vs `500 ms`, `87,5%` vs `100 ms`)** → `v3-5000ms-H3` (`2389`, `53,6%` vs `2s` — provando que `H=3` greedy já encosta no platô de retorno do `v3` em `2s`!).
-4. **`gpu_pack v4` pronto e validado (`5/5` preflight):**
-   - **Coordenação Autoregressiva das 3 naves (`ship 0 → ship 1 → ship 2`, +7k params)** para *focus fire* e *anti-overkill*.
-   - **Cabeças Auxiliares estilo KataGo** (`HP T+3`, setor direcional do inimigo e turnos restantes — descartadas na exportação `.bin`, **0 FLOPs em runtime**).
-   - **R-NaD (Regularized Nash Dynamics, DeepNash)** na Liga Stage 4 (`ref_model` atualizada a cada 20 updates).
+4. **Runtime `AlphaStar v4` (Coordenação Autoregressiva `ship 0→1→2`) + 1º Benchmark GPU (`18,96M` steps, `g223`):**
+   - Implementada inferência completa `v4` em `alphastar_cpp.hpp` (`0,301 ms/eval`, apenas `+0,009 ms` sobre `v3`), `alphastar_net.js` (paridade `4,17e-7` vs PyTorch) e `scripts/bench_v4_eval.js`.
+   - **Avaliação `v4` (`18,96M` steps) vs `v3` (`25,08M` steps) em 428 partidas (`results/bench_v4_eval.md`):** `v4` venceu no **Buraco Negro (`57,1%`, `+50 Elo`)** e reduziu o MSE da Value Head (`0,7843` vs `0,8162`), mas com 25% menos steps ficou ligeiramente atrás no placar geral (`46,7%` pura, `43,8%` `100 ms`, `45,3%` `500 ms`, `41,7%` `2000 ms`). Ajustando `as_value_blend` para `0,22` (compensando `mean|V|` +24,5% maior), empatou em `100 ms` (`51,6%`, 32g).
+   - **Decisão:** mantivemos `v3` como padrão até o `v4` receber `--resume` na GPU até `35–40M` steps.
 
 ---
 

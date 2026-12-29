@@ -4,11 +4,15 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { ARENA, WEAPONS, clamp, flash_rotation_deg } = require('../../engine/js/index.js');
 
+const ALPHASTAR_V4_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'alphastar_v4.json');
 const ALPHASTAR_V3_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'alphastar_v3.json');
 const ALPHASTAR_V1_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'alphastar_v1.json');
+// v3 permanece como padrão até que v4 (18.96M steps) supere v3 em A/B após mais steps de treino
 const DEFAULT_ALPHASTAR_JSON_PATH = fs.existsSync(ALPHASTAR_V3_JSON_PATH)
   ? ALPHASTAR_V3_JSON_PATH
-  : ALPHASTAR_V1_JSON_PATH;
+  : fs.existsSync(ALPHASTAR_V4_JSON_PATH)
+    ? ALPHASTAR_V4_JSON_PATH
+    : ALPHASTAR_V1_JSON_PATH;
 
 const SQRT_2_INV = 1.0 / Math.sqrt(2.0);
 function erf_approx(x) {
@@ -80,6 +84,68 @@ class AlphaStarNetJS {
     let n_layers = 0;
     while (this.t[`encoder.layers.${n_layers}.norm1.weight`]) n_layers += 1;
     this.n_layers = n_layers;
+    this.use_coord = Boolean(this.t['coord_proj.weight']);
+  }
+
+  _ship_logits(hk, enemy_alive) {
+    const D = this.d_model;
+    const ml = linear_rows(hk, 1, D, this.t['move_head.weight'], this.t['move_head.bias'], this.move_bins);
+    const tl = linear_rows(hk, 1, D, this.t['tgt_head.weight'], this.t['tgt_head.bias'], 3);
+    const wl = linear_rows(hk, 1, D, this.t['wep_head.weight'], this.t['wep_head.bias'], 2);
+    const al = linear_rows(hk, 1, D, this.t['aim_head.weight'], this.t['aim_head.bias'], 9);
+    if (enemy_alive[0] || enemy_alive[1] || enemy_alive[2]) {
+      for (let e = 0; e < 3; e += 1) {
+        if (!enemy_alive[e]) tl[e] = -1e4;
+      }
+    }
+    return { ml, tl, wl, al };
+  }
+
+  _add_coord_delta(ctx, am, at, aw, aa) {
+    const D = this.d_model;
+    const emb = new Float32Array(36);
+    const cm = this.t['coord_move_emb.weight'];
+    const ct = this.t['coord_tgt_emb.weight'];
+    const cw = this.t['coord_wep_emb.weight'];
+    const ca = this.t['coord_aim_emb.weight'];
+    for (let i = 0; i < 16; i += 1) emb[i] = cm[am * 16 + i];
+    for (let i = 0; i < 8; i += 1) emb[16 + i] = ct[at * 8 + i];
+    for (let i = 0; i < 4; i += 1) emb[24 + i] = cw[aw * 4 + i];
+    for (let i = 0; i < 8; i += 1) emb[28 + i] = ca[aa * 8 + i];
+    const delta = linear_rows(emb, 1, 36, this.t['coord_proj.weight'], this.t['coord_proj.bias'], D);
+    for (let d = 0; d < D; d += 1) ctx[d] += delta[d];
+  }
+
+  autoregressive_logits(own_h, own_alive, enemy_alive, { temp = 0.0, rng = null } = {}) {
+    const D = this.d_model;
+    const M = this.move_bins;
+    const move_logits = new Float32Array(3 * M);
+    const tgt_logits = new Float32Array(9);
+    const wep_logits = new Float32Array(6);
+    const aim_logits = new Float32Array(27);
+    const actions = [];
+    const ctx = new Float32Array(D);
+    const hk = new Float32Array(D);
+
+    for (let k = 0; k < 3; k += 1) {
+      const base = k * D;
+      for (let d = 0; d < D; d += 1) hk[d] = own_h[base + d] + ctx[d];
+      const { ml, tl, wl, al } = this._ship_logits(hk, enemy_alive);
+      move_logits.set(ml, k * M);
+      tgt_logits.set(tl, k * 3);
+      wep_logits.set(wl, k * 2);
+      aim_logits.set(al, k * 9);
+
+      const am = sample_logits(ml, 0, M, temp, rng);
+      const at = sample_logits(tl, 0, 3, temp, rng);
+      const aw = sample_logits(wl, 0, 2, temp, rng);
+      const aa = sample_logits(al, 0, 9, temp, rng);
+      actions.push([am, at, aw, aa]);
+      if (k < 2 && own_alive[k]) {
+        this._add_coord_delta(ctx, am, at, aw, aa);
+      }
+    }
+    return { move_logits, tgt_logits, wep_logits, aim_logits, actions };
   }
 
   forward(obs) {
@@ -163,18 +229,30 @@ class AlphaStarNetJS {
     layer_norm_inplace(h, S, D, this.t['out_norm.weight'], this.t['out_norm.bias']);
 
     // Actor heads on own 3 ships (tokens 0..2)
-    const own_h = h.subarray(0, 3 * D);
-    const move_logits = linear_rows(own_h, 3, D, this.t['move_head.weight'], this.t['move_head.bias'], this.move_bins);
-    const tgt_logits = linear_rows(own_h, 3, D, this.t['tgt_head.weight'], this.t['tgt_head.bias'], 3);
-    const wep_logits = linear_rows(own_h, 3, D, this.t['wep_head.weight'], this.t['wep_head.bias'], 2);
-    const aim_logits = linear_rows(own_h, 3, D, this.t['aim_head.weight'], this.t['aim_head.bias'], 9);
-
-    // Mask dead enemy targets
+    const own_h = new Float32Array(h.subarray(0, 3 * D));
+    const own_alive = [obs[0] > 0.5, obs[IN] > 0.5, obs[2 * IN] > 0.5];
     const enemy_alive = [obs[3 * IN] > 0.5, obs[4 * IN] > 0.5, obs[5 * IN] > 0.5];
-    if (enemy_alive[0] || enemy_alive[1] || enemy_alive[2]) {
-      for (let k = 0; k < 3; k += 1) {
-        for (let e = 0; e < 3; e += 1) {
-          if (!enemy_alive[e]) tgt_logits[k * 3 + e] = -1e4;
+
+    let move_logits;
+    let tgt_logits;
+    let wep_logits;
+    let aim_logits;
+    if (this.use_coord) {
+      const ar = this.autoregressive_logits(own_h, own_alive, enemy_alive, { temp: 0.0, rng: null });
+      move_logits = ar.move_logits;
+      tgt_logits = ar.tgt_logits;
+      wep_logits = ar.wep_logits;
+      aim_logits = ar.aim_logits;
+    } else {
+      move_logits = linear_rows(own_h, 3, D, this.t['move_head.weight'], this.t['move_head.bias'], this.move_bins);
+      tgt_logits = linear_rows(own_h, 3, D, this.t['tgt_head.weight'], this.t['tgt_head.bias'], 3);
+      wep_logits = linear_rows(own_h, 3, D, this.t['wep_head.weight'], this.t['wep_head.bias'], 2);
+      aim_logits = linear_rows(own_h, 3, D, this.t['aim_head.weight'], this.t['aim_head.bias'], 9);
+      if (enemy_alive[0] || enemy_alive[1] || enemy_alive[2]) {
+        for (let k = 0; k < 3; k += 1) {
+          for (let e = 0; e < 3; e += 1) {
+            if (!enemy_alive[e]) tgt_logits[k * 3 + e] = -1e4;
+          }
         }
       }
     }
@@ -195,7 +273,17 @@ class AlphaStarNetJS {
     for (let d = 0; d < D; d += 1) v1[d] = gelu(v1[d]);
     const v2 = linear_rows(v1, 1, D, this.t['value_head.2.weight'], this.t['value_head.2.bias'], 1);
 
-    return { move_logits, tgt_logits, wep_logits, aim_logits, value: v2[0] };
+    return {
+      move_logits,
+      tgt_logits,
+      wep_logits,
+      aim_logits,
+      value: v2[0],
+      own_h,
+      own_alive,
+      enemy_alive,
+      use_coord: this.use_coord,
+    };
   }
 }
 
@@ -312,7 +400,7 @@ function sample_logits(arr, offset, len, temp, rng) {
   return len - 1;
 }
 
-function decode_alphastar_plan(eng, team, fwd, { temp = 0.0, rng = null } = {}) {
+function decode_alphastar_plan(eng, team, fwd, { temp = 0.0, rng = null, net = null } = {}) {
   const flip = team === 2 ? -1.0 : 1.0;
   const base = team === 1 ? 1 : 4;
   const opp_base = team === 1 ? 4 : 1;
@@ -326,7 +414,23 @@ function decode_alphastar_plan(eng, team, fwd, { temp = 0.0, rng = null } = {}) 
     }
   }
 
+  let ar_actions = null;
+  if (net && net.use_coord && fwd.own_h && temp > 1e-4 && rng) {
+    const own_alive = [
+      Boolean(eng.ships.get(base + 0)?.alive),
+      Boolean(eng.ships.get(base + 1)?.alive),
+      Boolean(eng.ships.get(base + 2)?.alive),
+    ];
+    const enemy_alive = [
+      Boolean(eng.ships.get(opp_base + 0)?.alive),
+      Boolean(eng.ships.get(opp_base + 1)?.alive),
+      Boolean(eng.ships.get(opp_base + 2)?.alive),
+    ];
+    ar_actions = net.autoregressive_logits(fwd.own_h, own_alive, enemy_alive, { temp, rng }).actions;
+  }
+
   const moves = [];
+  const move_bins = Math.floor(fwd.move_logits.length / 3);
   for (let k = 0; k < 3; k += 1) {
     const sid = base + k;
     const s = eng.ships.get(sid);
@@ -344,11 +448,18 @@ function decode_alphastar_plan(eng, team, fwd, { temp = 0.0, rng = null } = {}) 
       continue;
     }
 
-    const move_bins = Math.floor(fwd.move_logits.length / 3);
-    const bin = sample_logits(fwd.move_logits, k * move_bins, move_bins, temp, rng);
-    const ti = sample_logits(fwd.tgt_logits, k * 3, 3, temp, rng);
-    const ws = sample_logits(fwd.wep_logits, k * 2, 2, temp, rng);
-    const am = sample_logits(fwd.aim_logits, k * 9, 9, temp, rng);
+    let bin;
+    let ti;
+    let ws;
+    let am;
+    if (ar_actions) {
+      [bin, ti, ws, am] = ar_actions[k];
+    } else {
+      bin = sample_logits(fwd.move_logits, k * move_bins, move_bins, temp, rng);
+      ti = sample_logits(fwd.tgt_logits, k * 3, 3, temp, rng);
+      ws = sample_logits(fwd.wep_logits, k * 2, 2, temp, rng);
+      am = sample_logits(fwd.aim_logits, k * 9, 9, temp, rng);
+    }
 
     const RINGS_64 = [0.2, 0.45, 0.72, 0.96];
     const rad = move_bins === 64 ? RINGS_64[Math.floor(bin / 16)] : bin >= 16 ? 0.88 : 0.45;

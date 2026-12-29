@@ -1954,13 +1954,16 @@ static napi_value napi_alphastar_forward(napi_env env, napi_callback_info info) 
     return ta;
   };
 
-  napi_value obj, v_val;
+  napi_value obj, v_val, v_coord;
   napi_create_object(env, &obj);
   napi_create_double(env, static_cast<double>(out.value), &v_val);
+  napi_get_boolean(env, as_net.use_coord, &v_coord);
   napi_set_named_property(env, obj, "move_logits", make_f32(out.move_logits, static_cast<size_t>(3 * as_net.move_bins)));
   napi_set_named_property(env, obj, "tgt_logits", make_f32(out.tgt_logits, 9));
   napi_set_named_property(env, obj, "wep_logits", make_f32(out.wep_logits, 6));
   napi_set_named_property(env, obj, "aim_logits", make_f32(out.aim_logits, 27));
+  napi_set_named_property(env, obj, "own_h", make_f32(out.own_h, static_cast<size_t>(3 * as_net.d_model)));
+  napi_set_named_property(env, obj, "use_coord", v_coord);
   napi_set_named_property(env, obj, "value", v_val);
   return obj;
 }
@@ -2364,8 +2367,8 @@ static napi_value napi_run_double_oracle_alphastar(napi_env env, napi_callback_i
       opp_t2[0] = thor::AlphaStarNetCPP::decode_greedy(sim1, enemy_team, out1_opp);
       for (int r = 1; r < R; ++r) {
         const double temp = (r == 1) ? 0.55 : ((r == 2) ? 0.85 : 1.05);
-        my_t2[r] = thor::AlphaStarNetCPP::decode_plan(sim1, team, out1_my, temp, &local_rng);
-        opp_t2[r] = thor::AlphaStarNetCPP::decode_plan(sim1, enemy_team, out1_opp, temp, &local_rng);
+        my_t2[r] = as_net.decode_plan_ar(sim1, team, out1_my, temp, &local_rng);
+        opp_t2[r] = as_net.decode_plan_ar(sim1, enemy_team, out1_opp, temp, &local_rng);
       }
 
       thor::Move combined[7];

@@ -15,8 +15,8 @@ O Thorvarium 2 combina quatro propriedades raras juntas: **movimentos simultâne
 | **AlphaStar** *(DeepMind — StarCraft II)* | Entity Self-Attention + Liga Main/Exploiter + Coordenação Autoregressiva | `ThorvariumAlphaStarNet` (12 tokens × 20 features + 64 bins polares + Exploiters no Stage 4 + coordenação `ship 0→1→2` no `v4`) | **Sucesso massivo:** `v3` venceu `v2` em **5/5** blocos (`+54` pura até `+137` em `10s`) |
 | **Gumbel AlphaZero / MuZero** *(DeepMind)* | Gumbel-Top-k + *Sequential Halving* | Poda progressiva no Stage 2 C++: triagem rápida `H=1 + V(s)` em toda a matriz e lookahead profundo (`H=2/3/4`) apenas nos `~55%` finalistas | **Sucesso:** cortou ~45% do custo do Stage 2, viabilizando `H=3` já em `4s` (`+163 Elo` em `5s`) |
 | **Stockfish & Leela Chess Zero** *(Xadrez)* | Especialização por Fase/Endgame + *Time Management* + Micro-otimização AVX2 | Classificador de Regime (`ENDGAME_DUEL`, `BLACK_HOLE`, `ASYMMETRIC_EMP`), `H=3`/`H=4` em `<= 2v2` e **tiling 4× FMA AVX2** em C++17 | **Sucesso massivo:** `0,474 ms → 0,292 ms/eval` (**+62% velocidade**), `use_regime` **`+58 Elo`** em `500 ms` |
-| **KataGo** *(Go — 50× mais eficiente)* | Cabeças Auxiliares densas (0 FLOPs em runtime) | `aux_hp_head` (HP das 6 naves em `T+3`), `aux_opp_move_head` (setor direcional inimigo) e `aux_len_head` no `gpu_pack v4` | **Validado em CPU** (`preflight 5/5`, descartadas no `.bin`); aguardando treino em GPU |
-| **DeepNash** *(DeepMind — Stratego)* | **R-NaD** *(Regularized Nash Dynamics)* | Regularização de recompensa ancorada em `ref_model` no Stage 4 do `gpu_pack v4` (`r - η(log π - log π_ref)`) | **Validado em CPU** (14 updates Stage 4 + `--resume` sem NaN); aguardando GPU |
+| **KataGo** *(Go — 50× mais eficiente)* | Cabeças Auxiliares densas (0 FLOPs em runtime) | `aux_hp_head` (HP das 6 naves em `T+3`), `aux_opp_move_head` (setor direcional inimigo) e `aux_len_head` no `gpu_pack v4` | **Treinado (`v4` 18,96M steps):** reduziu MSE do Value Head (`0,7843` vs `0,8162`) e venceu no Buraco Negro (`57,1%`, `+50 Elo`), mas com 25% menos steps que `v3` ainda ficou atrás no geral (`42–47%`) |
+| **DeepNash** *(DeepMind — Stratego)* | **R-NaD** *(Regularized Nash Dynamics)* | Regularização de recompensa ancorada em `ref_model` no Stage 4 do `gpu_pack v4` (`r - η(log π - log π_ref)`) | **Treinado (`v4` `g223`):** convergiu limpo sem NaN; requer `--resume` até `30–40M` steps para ultrapassar `v3` (`25,08M` steps) |
 | **Cicero** *(Meta — Diplomacy)* | **`piKL-Hedge`** (Equilíbrio simultâneo regularizado por KL) | `solve_pikl_hedge` em `agents/search/tactical_eval.js` | **Negativo com rank-prior de Stage 1 (`52,1%` vs `58,3%`):** mantido *opt-in* (ver Seção 3) |
 
 ---
@@ -106,6 +106,14 @@ Antes de enviar o `gpu_pack v4` para treino em GPU, uma revisão linha a linha e
 3. **`ref_model` do R-NaD não sincronizada no Stage 4 / `--resume`:** nos primeiros 19 updates do Stage 4 (e após retomar checkpoint), o R-NaD puxava o agente treinado de volta para pesos aleatórios de inicialização.
 - **Solução:** todos os 3 bugs corrigidos, `ref_state` salvo no checkpoint e validados em teste de estresse de 14 updates de Stage 4 em CPU (`preflight 5/5` + `export_alphastar.py` com 0 tensores `aux_*` vazados).
 
+### 3.7 Primeiro Checkpoint `AlphaStar v4` (`18,96M` steps, `g223`) vs `v3` (`25,08M` steps, `g302`) — Diagnóstico A/B
+Em **428 partidas** na escada conectada (`scripts/bench_v4_eval.js`, `results/bench_v4_eval.md`), implementamos o runtime completo `v4` (`coord_proj` autoregressivo em JS e C++17 AVX2, apenas **`0,301 ms/eval`**, `+0,009 ms` sobre `v3`, paridade `4,17e-7` vs PyTorch) e testamos o 1º checkpoint GPU (`18,96M` steps):
+- **O que funcionou:** `v4` venceu o `v3` no **Buraco Negro (`13V–6E–9D`, `57,1%`, `+50 Elo`)**, reduziu o MSE do Value Head (`0,7843` vs `0,8162`), e o bloco `coord_proj` aprendeu sinal real (alterando o argmax da nave 2 em `7/10` aberturas).
+- **Por que perdeu no placar geral (`46,7%` pura | `43,8%` `100 ms` | `45,3%` `500 ms` | `41,7%` `2000 ms`):**
+  1. **25% menos passos de treino (`18,96M` / `g223` vs `25,08M` / `g302`):** com 3 cabeças auxiliares KataGo + coordenação autoregressiva + penalidade R-NaD, a rede precisa de mais updates na Liga Stage 4 para amadurecer a política.
+  2. **Escala maior do `V(s)` (`mean|V| = 0,325` vs `0,261`, `+24,5%`):** com `as_value_blend = 0,35` o `v4` pesava demais a Value Head na busca; reduzindo para `as_value_blend = 0,22` em `100 ms` (32g), recuperou para **`15V–3E–14D` (`51,6%`)** contra o `v3`.
+- **Decisão (regra de ouro):** **`v3` permanece como modelo padrão** em `agents/rl/alphastar_net.js`, mantendo suporte completo ao `v4` pronto para quando o checkpoint receber `--resume` até `30–40M` steps na GPU.
+
 ---
 
 ## 4. Estudo de Caso — Comportamento Emergente ("Davi vs Golias")
@@ -121,9 +129,8 @@ Para testar se a IA realmente generaliza para loadouts arbitrários escolhidos p
 
 ### Em CPU (próximos experimentos possíveis)
 1. **Validar `H=3` já em `2000 ms`** (agora que o forward leva `0,29 ms` e Sequential Halving poda ~45% das linhas).
-2. **Testar `10s (H=3/H=4)` sobre o novo `5s (2650 Elo)`** para mapear se a curva log-linear passa dos **2800 Elo** na CPU.
+2. **Testar `10s (H=3/H=4)` sobre o novo `5s`** para mapear se a curva log-linear passa dos **2600+ Elo** na CPU.
 3. **Destilação `NNUE v6` via *Expert Iteration* de busca (`500 ms`):** hoje a `NNUE v5` foi destilada de partidas da rede pura `v3`; destilar direto de estados avaliados pela busca `H=2` pode dar mais +30–50 Elo em `100 ms`.
-4. **Suporte `v4` na inferência C++/JS (`alphastar_cpp.hpp` + `alphastar_net.js`):** deixar pronta a decodificação autoregressiva das 3 naves (`coord_proj`) para plugar o `alphastar_v4.pt` assim que voltar da GPU.
 
-### Em GPU (`thorvarium_gpu_train_pack_v4.zip`, já auditado e pronto)
-- Treinar **`ThorvariumAlphaStarNet v4`** (120–180 min em GPU CUDA) com **Coordenação Autoregressiva das 3 naves**, **Cabeças Auxiliares KataGo** e **R-NaD** na Liga Main + Exploiters.
+### Em GPU (`--resume` do `alphastar_v4.pt`)
+- Continuar o treino do **`ThorvariumAlphaStarNet v4`** via `--resume` de `18,96M` (`g223`) até **`35–40M` steps** (com runtime C++/JS e `npm run bench:v4` já prontos para validação imediata).
