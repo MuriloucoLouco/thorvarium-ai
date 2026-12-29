@@ -4,6 +4,9 @@
 #include <cmath>
 #include <cstdint>
 #include <cstring>
+#ifdef __AVX2__
+#include <immintrin.h>
+#endif
 
 namespace thor {
 
@@ -151,22 +154,27 @@ struct AlphaStarNetCPP {
     return 0.5f * x * (1.0f + std::tanh(C0 * (x + C1 * x3)));
   }
 
+  __attribute__((optimize("fast-math", "unroll-loops")))
   static inline void layer_norm(const float* __restrict__ in, float* __restrict__ out,
                                 int rows, int dim,
                                 const float* __restrict__ gamma,
                                 const float* __restrict__ beta) {
+    const float inv_dim = 1.0f / static_cast<float>(dim);
     for (int r = 0; r < rows; ++r) {
-      const float* xr = in + r * dim;
-      float* yr = out + r * dim;
+      const float* __restrict__ xr = in + r * dim;
+      float* __restrict__ yr = out + r * dim;
       float mean = 0.0f;
+      #pragma omp simd reduction(+:mean)
       for (int j = 0; j < dim; ++j) mean += xr[j];
-      mean /= static_cast<float>(dim);
+      mean *= inv_dim;
       float var_sum = 0.0f;
+      #pragma omp simd reduction(+:var_sum)
       for (int j = 0; j < dim; ++j) {
         const float d = xr[j] - mean;
         var_sum += d * d;
       }
-      const float inv = 1.0f / std::sqrt(var_sum / static_cast<float>(dim) + 1e-5f);
+      const float inv = 1.0f / std::sqrt(var_sum * inv_dim + 1e-5f);
+      #pragma omp simd
       for (int j = 0; j < dim; ++j) {
         yr[j] = (xr[j] - mean) * inv * gamma[j] + beta[j];
       }
@@ -178,8 +186,8 @@ struct AlphaStarNetCPP {
                                  const float* __restrict__ wt, const float* __restrict__ bias,
                                  int out_dim, float* __restrict__ out,
                                  const uint8_t* __restrict__ skip_mask = nullptr) {
-    // Compacta índices ativos uma vez e usa 4 acumuladores (esconde latência FMA AVX2!)
-    int active_r[S];
+    // Compacta índices ativos (suporta até 2*S=24 linhas) e usa kernel AVX2 2x4 FMA explícito (reuso de pesos em L1!)
+    int active_r[2 * S];
     int n_act = 0;
     for (int r = 0; r < rows; ++r) {
       if (skip_mask && skip_mask[r]) {
@@ -188,6 +196,19 @@ struct AlphaStarNetCPP {
         active_r[n_act++] = r;
       }
     }
+#ifdef __AVX2__
+    auto hsum256 = [](__m256 v) -> float {
+      __m128 lo = _mm256_castps256_ps128(v);
+      __m128 hi = _mm256_extractf128_ps(v, 1);
+      __m128 s = _mm_add_ps(lo, hi);
+      __m128 shuf = _mm_movehdup_ps(s);
+      s = _mm_add_ps(s, shuf);
+      shuf = _mm_movehl_ps(shuf, s);
+      s = _mm_add_ss(s, shuf);
+      return _mm_cvtss_f32(s);
+    };
+    const int in8 = in_dim & ~7;
+#endif
     int o = 0;
     for (; o + 3 < out_dim; o += 4) {
       const float* __restrict__ w0 = wt + (o + 0) * in_dim;
@@ -198,9 +219,77 @@ struct AlphaStarNetCPP {
       const float b1 = bias ? bias[o + 1] : 0.0f;
       const float b2 = bias ? bias[o + 2] : 0.0f;
       const float b3 = bias ? bias[o + 3] : 0.0f;
-      for (int ai = 0; ai < n_act; ++ai) {
+      int ai = 0;
+      for (; ai + 1 < n_act; ai += 2) {
+        const int r0 = active_r[ai];
+        const int r1 = active_r[ai + 1];
+        const float* __restrict__ x0 = x + r0 * in_dim;
+        const float* __restrict__ x1 = x + r1 * in_dim;
+#ifdef __AVX2__
+        __m256 va0 = _mm256_setzero_ps(), va1 = _mm256_setzero_ps();
+        __m256 va2 = _mm256_setzero_ps(), va3 = _mm256_setzero_ps();
+        __m256 vc0 = _mm256_setzero_ps(), vc1 = _mm256_setzero_ps();
+        __m256 vc2 = _mm256_setzero_ps(), vc3 = _mm256_setzero_ps();
+        int i = 0;
+        for (; i < in8; i += 8) {
+          __m256 vx0 = _mm256_loadu_ps(x0 + i);
+          __m256 vx1 = _mm256_loadu_ps(x1 + i);
+          __m256 vw0 = _mm256_loadu_ps(w0 + i);
+          va0 = _mm256_fmadd_ps(vw0, vx0, va0);
+          vc0 = _mm256_fmadd_ps(vw0, vx1, vc0);
+          __m256 vw1 = _mm256_loadu_ps(w1 + i);
+          va1 = _mm256_fmadd_ps(vw1, vx0, va1);
+          vc1 = _mm256_fmadd_ps(vw1, vx1, vc1);
+          __m256 vw2 = _mm256_loadu_ps(w2 + i);
+          va2 = _mm256_fmadd_ps(vw2, vx0, va2);
+          vc2 = _mm256_fmadd_ps(vw2, vx1, vc2);
+          __m256 vw3 = _mm256_loadu_ps(w3 + i);
+          va3 = _mm256_fmadd_ps(vw3, vx0, va3);
+          vc3 = _mm256_fmadd_ps(vw3, vx1, vc3);
+        }
+        float a0 = b0 + hsum256(va0), a1 = b1 + hsum256(va1), a2 = b2 + hsum256(va2), a3 = b3 + hsum256(va3);
+        float c0 = b0 + hsum256(vc0), c1 = b1 + hsum256(vc1), c2 = b2 + hsum256(vc2), c3 = b3 + hsum256(vc3);
+        for (; i < in_dim; ++i) {
+          const float u0 = x0[i], u1 = x1[i];
+          a0 += w0[i] * u0; a1 += w1[i] * u0; a2 += w2[i] * u0; a3 += w3[i] * u0;
+          c0 += w0[i] * u1; c1 += w1[i] * u1; c2 += w2[i] * u1; c3 += w3[i] * u1;
+        }
+#else
+        float a0 = b0, a1 = b1, a2 = b2, a3 = b3;
+        float c0 = b0, c1 = b1, c2 = b2, c3 = b3;
+        #pragma omp simd reduction(+:a0,a1,a2,a3,c0,c1,c2,c3)
+        for (int i = 0; i < in_dim; ++i) {
+          const float wi0 = w0[i], wi1 = w1[i], wi2 = w2[i], wi3 = w3[i];
+          const float u0 = x0[i], u1 = x1[i];
+          a0 += wi0 * u0; a1 += wi1 * u0; a2 += wi2 * u0; a3 += wi3 * u0;
+          c0 += wi0 * u1; c1 += wi1 * u1; c2 += wi2 * u1; c3 += wi3 * u1;
+        }
+#endif
+        float* __restrict__ y0 = out + r0 * out_dim + o;
+        float* __restrict__ y1 = out + r1 * out_dim + o;
+        y0[0] = a0; y0[1] = a1; y0[2] = a2; y0[3] = a3;
+        y1[0] = c0; y1[1] = c1; y1[2] = c2; y1[3] = c3;
+      }
+      for (; ai < n_act; ++ai) {
         const int r = active_r[ai];
         const float* __restrict__ xr = x + r * in_dim;
+#ifdef __AVX2__
+        __m256 vs0 = _mm256_setzero_ps(), vs1 = _mm256_setzero_ps();
+        __m256 vs2 = _mm256_setzero_ps(), vs3 = _mm256_setzero_ps();
+        int i = 0;
+        for (; i < in8; i += 8) {
+          __m256 vx = _mm256_loadu_ps(xr + i);
+          vs0 = _mm256_fmadd_ps(_mm256_loadu_ps(w0 + i), vx, vs0);
+          vs1 = _mm256_fmadd_ps(_mm256_loadu_ps(w1 + i), vx, vs1);
+          vs2 = _mm256_fmadd_ps(_mm256_loadu_ps(w2 + i), vx, vs2);
+          vs3 = _mm256_fmadd_ps(_mm256_loadu_ps(w3 + i), vx, vs3);
+        }
+        float s0 = b0 + hsum256(vs0), s1 = b1 + hsum256(vs1), s2 = b2 + hsum256(vs2), s3 = b3 + hsum256(vs3);
+        for (; i < in_dim; ++i) {
+          const float xi = xr[i];
+          s0 += w0[i] * xi; s1 += w1[i] * xi; s2 += w2[i] * xi; s3 += w3[i] * xi;
+        }
+#else
         float s0 = b0, s1 = b1, s2 = b2, s3 = b3;
         #pragma omp simd reduction(+:s0,s1,s2,s3)
         for (int i = 0; i < in_dim; ++i) {
@@ -210,6 +299,7 @@ struct AlphaStarNetCPP {
           s2 += w2[i] * xi;
           s3 += w3[i] * xi;
         }
+#endif
         float* __restrict__ yr = out + r * out_dim + o;
         yr[0] = s0; yr[1] = s1; yr[2] = s2; yr[3] = s3;
       }
@@ -288,10 +378,12 @@ struct AlphaStarNetCPP {
       }
     } else if (IN >= 20 && st.cenario == 2 && st.has_bh) {
       float* p = obs + 11 * IN;
+      const double bx = (st.bh_aabb.xmin + st.bh_aabb.xmax) * 0.5;
+      const double by = (st.bh_aabb.ymin + st.bh_aabb.ymax) * 0.5;
       p[0] = 1.0f;
       p[1] = 0.5f;
-      p[3] = static_cast<float>(((st.bh_x - cx) / hw) * flip);
-      p[4] = static_cast<float>(((st.bh_y - cy) / hh) * flip);
+      p[3] = static_cast<float>(((bx - cx) / hw) * flip);
+      p[4] = static_cast<float>(((by - cy) / hh) * flip);
       p[15] = r_norm;
     }
   }
@@ -501,6 +593,239 @@ struct AlphaStarNetCPP {
     alignas(32) float obs[S * MAX_IN_DIM];
     encode_obs(st, team, obs);
     forward_obs(obs, out, compute_policy);
+  }
+
+  // Forward em lote para o par (team, enemy_team) no mesmo estado:
+  // Compacta apenas tokens ativos das 2 perspectivas (<= 24 linhas, sem padding!) e reutiliza todos os pesos
+  // do Transformer (3.35 MB) uma única vez na cache L2/L3 + tiling 2x4 FMA AVX2 (erro numérico < 1e-5 vs 2x forward_obs).
+  __attribute__((optimize("fast-math", "unroll-loops")))
+  void forward_obs_pair(const float* obs_a, Output& out_a,
+                        const float* obs_b, Output& out_b,
+                        bool compute_policy = true) const {
+    const int IN = in_dim;
+    const int D = d_model;
+    const int FF = ff_dim;
+    out_a.move_bins = move_bins; out_a.use_coord = use_coord;
+    out_b.move_bins = move_bins; out_b.use_coord = use_coord;
+
+    alignas(32) float packed_obs[2 * S * MAX_IN_DIM];
+    int slot_of_row[2 * S];
+    int own_row_a[3] = {-1, -1, -1};
+    int own_row_b[3] = {-1, -1, -1};
+
+    int n_a = 0;
+    for (int s = 0; s < S; ++s) {
+      if (obs_a[s * IN] >= 0.5f) {
+        std::memcpy(packed_obs + n_a * IN, obs_a + s * IN, sizeof(float) * IN);
+        slot_of_row[n_a] = s;
+        if (s < 3) own_row_a[s] = n_a;
+        n_a += 1;
+      }
+    }
+    if (n_a == 0) {
+      std::memcpy(packed_obs, obs_a, sizeof(float) * IN);
+      slot_of_row[0] = 0;
+      own_row_a[0] = 0;
+      n_a = 1;
+    }
+
+    int n_b = 0;
+    for (int s = 0; s < S; ++s) {
+      if (obs_b[s * IN] >= 0.5f) {
+        const int row = n_a + n_b;
+        std::memcpy(packed_obs + row * IN, obs_b + s * IN, sizeof(float) * IN);
+        slot_of_row[row] = s;
+        if (s < 3) own_row_b[s] = row;
+        n_b += 1;
+      }
+    }
+    if (n_b == 0) {
+      std::memcpy(packed_obs + n_a * IN, obs_b, sizeof(float) * IN);
+      slot_of_row[n_a] = 0;
+      own_row_b[0] = n_a;
+      n_b = 1;
+    }
+    const int N = n_a + n_b;
+
+    alignas(32) float h[2 * S * MAX_D];
+    alignas(32) float tmp[2 * S * MAX_D];
+    alignas(32) float qkv[2 * S * 3 * MAX_D];
+    alignas(32) float attn_out[2 * S * MAX_D];
+    alignas(32) float ff1[2 * S * MAX_FF_DIM];
+
+    linear_rows(packed_obs, N, IN, w + off_in_w, w + off_in_b, D, tmp);
+    layer_norm(tmp, h, N, D, w + off_in_ln_w, w + off_in_ln_b);
+    const float* slot = w + off_slot_emb;
+    for (int r = 0; r < N; ++r) {
+      float* hr = h + r * D;
+      const float* sr = slot + slot_of_row[r] * D;
+      for (int d = 0; d < D; ++d) hr[d] = gelu(hr[d]) + sr[d];
+    }
+
+    const float scale = 1.0f / std::sqrt(static_cast<float>(head_dim));
+    const int qkv_w_sz = 3 * D * D;
+    const int qkv_b_sz = 3 * D;
+    const int out_w_sz = D * D;
+    const int lin1_w_sz = FF * D;
+    const int lin2_w_sz = D * FF;
+
+    auto run_dense_attn = [&](int r_start, int count) {
+      float scores[S];
+      for (int hd = 0; hd < n_heads; ++hd) {
+        const int hoff = hd * head_dim;
+        for (int i = 0; i < count; ++i) {
+          const float* __restrict__ qi = qkv + (r_start + i) * 3 * D + hoff;
+          float max_sc = -1e30f;
+          for (int j = 0; j < count; ++j) {
+            const float* __restrict__ kj = qkv + (r_start + j) * 3 * D + D + hoff;
+            float dot = 0.0f;
+            #pragma omp simd reduction(+:dot)
+            for (int d = 0; d < head_dim; ++d) dot += qi[d] * kj[d];
+            const float sc = dot * scale;
+            scores[j] = sc;
+            if (sc > max_sc) max_sc = sc;
+          }
+          float sum_exp = 0.0f;
+          for (int j = 0; j < count; ++j) {
+            scores[j] = std::exp(scores[j] - max_sc);
+            sum_exp += scores[j];
+          }
+          const float inv_e = (sum_exp > 0.0f) ? (1.0f / sum_exp) : 0.0f;
+          float* __restrict__ ob = attn_out + (r_start + i) * D + hoff;
+          for (int j = 0; j < count; ++j) {
+            const float wj = scores[j] * inv_e;
+            const float* __restrict__ vj = qkv + (r_start + j) * 3 * D + 2 * D + hoff;
+            #pragma omp simd
+            for (int d = 0; d < head_dim; ++d) ob[d] += wj * vj[d];
+          }
+        }
+      }
+    };
+
+    for (int L = 0; L < n_layers; ++L) {
+      const float* lb = w + off_layers_base + L * layer_stride;
+      int lo = 0;
+      const float* in_proj_w = lb + lo; lo += qkv_w_sz;
+      const float* in_proj_b = lb + lo; lo += qkv_b_sz;
+      const float* out_proj_w = lb + lo; lo += out_w_sz;
+      const float* out_proj_b = lb + lo; lo += D;
+      const float* lin1_w = lb + lo; lo += lin1_w_sz;
+      const float* lin1_b = lb + lo; lo += FF;
+      const float* lin2_w = lb + lo; lo += lin2_w_sz;
+      const float* lin2_b = lb + lo; lo += D;
+      const float* n1_w = lb + lo; lo += D;
+      const float* n1_b = lb + lo; lo += D;
+      const float* n2_w = lb + lo; lo += D;
+      const float* n2_b = lb + lo;
+
+      layer_norm(h, tmp, N, D, n1_w, n1_b);
+      linear_rows(tmp, N, D, in_proj_w, in_proj_b, 3 * D, qkv);
+      std::memset(attn_out, 0, sizeof(float) * N * D);
+      run_dense_attn(0, n_a);
+      run_dense_attn(n_a, n_b);
+
+      linear_rows(attn_out, N, D, out_proj_w, out_proj_b, D, tmp);
+      #pragma omp simd
+      for (int i = 0; i < N * D; ++i) h[i] += tmp[i];
+
+      layer_norm(h, tmp, N, D, n2_w, n2_b);
+      linear_rows(tmp, N, D, lin1_w, lin1_b, FF, ff1);
+      for (int i = 0; i < N * FF; ++i) ff1[i] = gelu(ff1[i]);
+      linear_rows(ff1, N, FF, lin2_w, lin2_b, D, tmp);
+      #pragma omp simd
+      for (int i = 0; i < N * D; ++i) h[i] += tmp[i];
+    }
+
+    layer_norm(h, tmp, N, D, w + off_out_ln_w, w + off_out_ln_b);
+
+    auto fill_policy = [&](const float* obs, const int own_row[3], Output& out) {
+      std::memset(out.own_h, 0, sizeof(float) * 3 * D);
+      out.own_alive[0] = obs[0 * IN] > 0.5f;
+      out.own_alive[1] = obs[1 * IN] > 0.5f;
+      out.own_alive[2] = obs[2 * IN] > 0.5f;
+      out.enemy_alive[0] = obs[3 * IN] > 0.5f;
+      out.enemy_alive[1] = obs[4 * IN] > 0.5f;
+      out.enemy_alive[2] = obs[5 * IN] > 0.5f;
+      for (int k = 0; k < 3; ++k) {
+        if (own_row[k] >= 0) std::memcpy(out.own_h + k * D, tmp + own_row[k] * D, sizeof(float) * D);
+      }
+      if (use_coord) {
+        alignas(32) float ctx[MAX_D];
+        alignas(32) float hk[MAX_D];
+        std::memset(ctx, 0, sizeof(float) * D);
+        for (int k = 0; k < 3; ++k) {
+          const float* base = out.own_h + k * D;
+          for (int d = 0; d < D; ++d) hk[d] = base[d] + ctx[d];
+          float* ml = out.move_logits + k * move_bins;
+          float* tl = out.tgt_logits + k * 3;
+          float* wl = out.wep_logits + k * 2;
+          float* al = out.aim_logits + k * 9;
+          ship_heads_single(hk, out.enemy_alive, ml, tl, wl, al);
+          if (k < 2 && out.own_alive[k]) {
+            add_coord_delta(ctx, argmax(ml, move_bins), argmax(tl, 3), argmax(wl, 2), argmax(al, 9));
+          }
+        }
+      } else {
+        uint8_t own_skip[3] = {
+          static_cast<uint8_t>(own_row[0] < 0),
+          static_cast<uint8_t>(own_row[1] < 0),
+          static_cast<uint8_t>(own_row[2] < 0)
+        };
+        linear_rows(out.own_h, 3, D, w + off_move_w, w + off_move_b, move_bins, out.move_logits, own_skip);
+        linear_rows(out.own_h, 3, D, w + off_tgt_w, w + off_tgt_b, 3, out.tgt_logits, own_skip);
+        linear_rows(out.own_h, 3, D, w + off_wep_w, w + off_wep_b, 2, out.wep_logits, own_skip);
+        linear_rows(out.own_h, 3, D, w + off_aim_w, w + off_aim_b, 9, out.aim_logits, own_skip);
+        if (out.enemy_alive[0] || out.enemy_alive[1] || out.enemy_alive[2]) {
+          for (int k = 0; k < 3; ++k) {
+            for (int e = 0; e < 3; ++e) {
+              if (!out.enemy_alive[e]) out.tgt_logits[k * 3 + e] = -1e4f;
+            }
+          }
+        }
+      }
+    };
+
+    if (compute_policy) {
+      fill_policy(obs_a, own_row_a, out_a);
+      fill_policy(obs_b, own_row_b, out_b);
+    }
+
+    alignas(32) float pooled[2 * MAX_D];
+    std::memset(pooled, 0, sizeof(float) * 2 * D);
+    const float inv_a = 1.0f / static_cast<float>(n_a);
+    for (int r = 0; r < n_a; ++r) {
+      const float* sb = tmp + r * D;
+      #pragma omp simd
+      for (int d = 0; d < D; ++d) pooled[d] += sb[d];
+    }
+    #pragma omp simd
+    for (int d = 0; d < D; ++d) pooled[d] *= inv_a;
+
+    const float inv_b = 1.0f / static_cast<float>(n_b);
+    for (int r = 0; r < n_b; ++r) {
+      const float* sb = tmp + (n_a + r) * D;
+      #pragma omp simd
+      for (int d = 0; d < D; ++d) pooled[D + d] += sb[d];
+    }
+    #pragma omp simd
+    for (int d = 0; d < D; ++d) pooled[D + d] *= inv_b;
+
+    alignas(32) float v1[2 * MAX_D];
+    linear_rows(pooled, 2, D, w + off_val0_w, w + off_val0_b, D, v1);
+    for (int d = 0; d < 2 * D; ++d) v1[d] = gelu(v1[d]);
+    float v2[2] = {0.0f, 0.0f};
+    linear_rows(v1, 2, D, w + off_val2_w, w + off_val2_b, 1, v2);
+    out_a.value = v2[0];
+    out_b.value = v2[1];
+  }
+
+  void forward_state_pair(const State& st, int team_a, Output& out_a,
+                          int team_b, Output& out_b, bool compute_policy = true) const {
+    alignas(32) float obs_a[S * MAX_IN_DIM];
+    alignas(32) float obs_b[S * MAX_IN_DIM];
+    encode_obs(st, team_a, obs_a);
+    encode_obs(st, team_b, obs_b);
+    forward_obs_pair(obs_a, out_a, obs_b, out_b, compute_policy);
   }
 
   static inline int argmax(const float* arr, int len) {

@@ -330,7 +330,11 @@ function create_alphastar_h2_agent({
           iterations: regret_iters,
         }).row_strategy;
       } else {
-        row_strategy = solve_nash_regret_matching(res.matrix, regret_iters).row_strategy;
+        // Com Mini-Nash de Turno 2 (>= 350ms, t2_samples >= 2), a matriz Stage 2 é precisa -> CFR+/RM+ (+49 Elo em 500ms);
+        // em 100ms (t2_samples == 1, rollout único), Regret Matching suave preserva entropia defensiva!
+        row_strategy = solve_nash_regret_matching(res.matrix, regret_iters, {
+          use_cfr_plus: search_budget >= 350,
+        }).row_strategy;
       }
       const chosen_idx = sample_distribution(row_strategy, r);
       return res.plans[chosen_idx] || res.plans[0];

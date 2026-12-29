@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { ARENA, WEAPONS, clamp, flash_rotation_deg } = require('../../engine/js/index.js');
+const { get_asteroid_hit_aabb, get_black_hole_hit_aabb } = require('../../engine/js/geometry.js');
 
 const ALPHASTAR_V4_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'alphastar_v4.json');
 const ALPHASTAR_V3_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'alphastar_v3.json');
@@ -355,10 +356,13 @@ function encode_obs(eng, team, feat_dim = 16) {
     }
   } else if (feat_dim >= 20 && eng.scenario && eng.scenario.cenario === 2 && eng.scenario.black_hole) {
     const off = 11 * feat_dim;
+    const bh_aabb = get_black_hole_hit_aabb(eng.scenario.black_hole);
+    const bx = (bh_aabb.xmin + bh_aabb.xmax) * 0.5;
+    const by = (bh_aabb.ymin + bh_aabb.ymax) * 0.5;
     out[off + 0] = 1.0;
     out[off + 1] = 0.5;
-    out[off + 3] = ((eng.scenario.black_hole.x - cx) / hw) * flip;
-    out[off + 4] = ((eng.scenario.black_hole.y - cy) / hh) * flip;
+    out[off + 3] = ((bx - cx) / hw) * flip;
+    out[off + 4] = ((by - cy) / hh) * flip;
     out[off + 15] = r_norm;
   }
   return out;

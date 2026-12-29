@@ -351,7 +351,7 @@ function generate_candidates(eng, team, K = 8, rng = Math.random, weights = DEFA
  * Resolve Equilíbrio de Nash misto em jogo soma-zero M x N via Regret Matching.
  * Retorna { row_strategy, col_strategy, value }.
  */
-function solve_nash_regret_matching(matrix, iterations = 200) {
+function solve_nash_regret_matching(matrix, iterations = 200, { use_cfr_plus = false } = {}) {
   const M = matrix.length;
   const N = M > 0 ? matrix[0].length : 0;
   if (M === 0 || N === 0) {
@@ -368,6 +368,7 @@ function solve_nash_regret_matching(matrix, iterations = 200) {
   const p = new Float64Array(M);
   const q = new Float64Array(N);
 
+  let w_total = 0;
   for (let iter = 0; iter < iterations; iter += 1) {
     let r_pos = 0;
     for (let i = 0; i < M; i += 1) {
@@ -391,8 +392,10 @@ function solve_nash_regret_matching(matrix, iterations = 200) {
       for (let j = 0; j < N; j += 1) q[j] = 1 / N;
     }
 
-    for (let i = 0; i < M; i += 1) row_sum[i] += p[i];
-    for (let j = 0; j < N; j += 1) col_sum[j] += q[j];
+    const wt = use_cfr_plus ? iter + 1 : 1;
+    w_total += wt;
+    for (let i = 0; i < M; i += 1) row_sum[i] += wt * p[i];
+    for (let j = 0; j < N; j += 1) col_sum[j] += wt * q[j];
 
     // Valor esperado atual p^T A q
     const row_vals = new Float64Array(M);
@@ -405,18 +408,44 @@ function solve_nash_regret_matching(matrix, iterations = 200) {
       ev += p[i] * s;
     }
 
-    for (let i = 0; i < M; i += 1) {
-      row_regret[i] += row_vals[i] - ev;
-    }
-    for (let j = 0; j < N; j += 1) {
-      let col_ev = 0;
-      for (let i = 0; i < M; i += 1) col_ev += p[i] * matrix[i][j];
-      col_regret[j] += ev - col_ev;
+    if (use_cfr_plus) {
+      for (let i = 0; i < M; i += 1) {
+        row_regret[i] = Math.max(0, row_regret[i] + (row_vals[i] - ev));
+      }
+      for (let j = 0; j < N; j += 1) {
+        let col_ev = 0;
+        for (let i = 0; i < M; i += 1) col_ev += p[i] * matrix[i][j];
+        col_regret[j] = Math.max(0, col_regret[j] + (ev - col_ev));
+      }
+    } else {
+      for (let i = 0; i < M; i += 1) {
+        row_regret[i] += row_vals[i] - ev;
+      }
+      for (let j = 0; j < N; j += 1) {
+        let col_ev = 0;
+        for (let i = 0; i < M; i += 1) col_ev += p[i] * matrix[i][j];
+        col_regret[j] += ev - col_ev;
+      }
     }
   }
 
-  const row_strategy = Array.from(row_sum, (v) => v / iterations);
-  const col_strategy = Array.from(col_sum, (v) => v / iterations);
+  let max_p = 0;
+  const row_strategy = Array.from(row_sum, (v) => {
+    const pr = v / w_total;
+    if (pr > max_p) max_p = pr;
+    return pr;
+  });
+  if (use_cfr_plus) {
+    let keep_sum = 0;
+    for (let i = 0; i < M; i += 1) {
+      if (row_strategy[i] < max_p * 0.06) row_strategy[i] = 0;
+      keep_sum += row_strategy[i];
+    }
+    if (keep_sum > 0) {
+      for (let i = 0; i < M; i += 1) row_strategy[i] /= keep_sum;
+    }
+  }
+  const col_strategy = Array.from(col_sum, (v) => v / w_total);
   let value = 0;
   for (let i = 0; i < M; i += 1) {
     for (let j = 0; j < N; j += 1) {
