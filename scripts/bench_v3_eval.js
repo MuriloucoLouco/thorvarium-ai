@@ -8,6 +8,12 @@
  *       <-> deep 2s (v2/v3) <-> deep 10s H=3 (v2/v3)
  *   + Bloco isolado de Cenário 2 (Buraco Negro) para o 12º token.
  *
+ * Executa em 3 etapas com progresso em tempo real (placar parcial, ETA e
+ * ranking parcial de Elo/Glicko-2 ao fim de cada etapa):
+ *   Etapa 1: Rede Pura + Busca Rápida (100ms) + Buraco Negro + Calibração (~2-3 min)
+ *   Etapa 2: Ponte 100ms<->2s + Deep Think 2s (~7 min)
+ *   Etapa 3: Ponte 2s<->10s + Deep H=3 10s (~8 min)
+ *
  * Uso:
  *   node scripts/bench_v3_eval.js
  *   node scripts/bench_v3_eval.js --v3 models/alphastar_v3.json --v2 models/alphastar_v1.json
@@ -89,6 +95,13 @@ function elo_diff_str(wr) {
   return `${d >= 0 ? '+' : ''}${Math.round(d)}`;
 }
 
+function fmt_dur(sec) {
+  const s = Math.max(0, Math.round(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return m > 0 ? `${m}m${String(r).padStart(2, '0')}s` : `${r}s`;
+}
+
 function summarize_block(label, a_id, b_id, matches) {
   let w = 0;
   let d = 0;
@@ -135,6 +148,31 @@ function summarize_block(label, a_id, b_id, matches) {
     a_ms: a_turns > 0 ? (a_ms / a_turns).toFixed(1) : '0.0',
     b_ms: b_turns > 0 ? (b_ms / b_turns).toFixed(1) : '0.0',
   };
+}
+
+function format_ranking_table(title, roster, matches) {
+  const active_ids = new Set();
+  for (const m of matches) {
+    active_ids.add(m.p1);
+    active_ids.add(m.p2);
+  }
+  const agent_ids = roster.map((r) => r.id).filter((id) => active_ids.has(id));
+  const ratings = compute_ratings(agent_ids, matches, {
+    anchor_name: 'legacy-dificil',
+    anchor_rating: 1000,
+  });
+
+  const lines = [];
+  lines.push(`## ${title}`);
+  lines.push('');
+  lines.push('| # | Agente | Elo | Glicko-2 (±2RD) | V-E-D | Winrate | Rounds med. | ms/turno |');
+  lines.push('| :-: | :--- | ---: | ---: | :---: | ---: | ---: | ---: |');
+  ratings.leaderboard.forEach((row, idx) => {
+    lines.push(
+      `| ${idx + 1} | ${row.name} | **${row.elo}** | ${row.glicko_rating} ± ${2 * row.glicko_rd} | ${row.wins}-${row.draws}-${row.losses} | ${(row.winrate * 100).toFixed(1)}% | ${row.avg_rounds.toFixed(2)} | ${row.avg_ms_per_turn.toFixed(1)} ms |`
+    );
+  });
+  return lines.join('\n');
 }
 
 if (!isMainThread) {
@@ -226,117 +264,199 @@ if (!isMainThread) {
   const id_d10_v2 = `as-v2-deep-${b_deep}ms`;
   const id_d10_v3 = `as-v3-deep-${b_deep}ms`;
 
-  const jobs = [];
-  let seed = 70000;
-  const add_pairs = (block, a, b, pairs, { ladder = true, forced_scenario = null } = {}) => {
-    for (let p = 0; p < pairs; p += 1) {
-      jobs.push({ block, ladder, forced_scenario, p1: a, p2: b, seed });
-      jobs.push({ block, ladder, forced_scenario, p1: b, p2: a, seed });
-      seed += 1;
-    }
+  const block_meta = {
+    pure_v3_vs_v2: { label: '1. Rede Pura (0.5ms)', a: 'as-v3-pure', b: 'as-v2-pure', verbose: false },
+    h2_v3_vs_v2: { label: `2. Busca Rapida (${b_fast}ms)`, a: id_h2_v3, b: id_h2_v2, verbose: true },
+    black_hole_v3_vs_v2: { label: `3. Buraco Negro / Cen.2 (${b_fast}ms)`, a: id_h2_v3, b: id_h2_v2, verbose: true },
+    deep2s_v3_vs_v2: { label: `4. Deep Think (${b_mid}ms)`, a: id_d2_v3, b: id_d2_v2, verbose: true },
+    deep10s_v3_vs_v2: { label: `5. Deep H=3 (${b_deep}ms)`, a: id_d10_v3, b: id_d10_v2, verbose: true },
   };
 
-  // 1) Rede neural pura: v3 vs v2
-  add_pairs('pure_v3_vs_v2', 'as-v3-pure', 'as-v2-pure', opts.quick ? 8 : 100);
+  let seed = 70000;
+  const make_pairs = (block, a, b, pairs, { ladder = true, forced_scenario = null } = {}) => {
+    const out = [];
+    for (let p = 0; p < pairs; p += 1) {
+      out.push({ block, ladder, forced_scenario, p1: a, p2: b, seed });
+      out.push({ block, ladder, forced_scenario, p1: b, p2: a, seed });
+      seed += 1;
+    }
+    return out;
+  };
 
-  // 2) Busca rapida (100ms): v3 vs v2
-  add_pairs('h2_v3_vs_v2', id_h2_v3, id_h2_v2, opts.quick ? 4 : 20);
-
-  // 3) Cenario 2 isolado (Buraco Negro, 100ms) — fora da tabela geral de Elo para nao distorcer Cenario 0/1
-  add_pairs('black_hole_v3_vs_v2', id_h2_v3, id_h2_v2, opts.quick ? 4 : 15, {
-    ladder: false,
-    forced_scenario: 2,
-  });
-
-  // 4) Calibracao rapida ancorada em legacy-dificil = 1000 (grafo conectado da base ate 100ms)
+  // Etapa 1: blocos rapidos + calibracao (sai resultado em segundos/minutos)
   const cal_p = opts.quick ? 2 : 5;
-  add_pairs('cal', 'hardcore', 'legacy-dificil', cal_p);
-  add_pairs('cal', 'as-v2-pure', 'legacy-dificil', cal_p);
-  add_pairs('cal', 'as-v2-pure', 'hardcore', cal_p);
-  add_pairs('cal', 'as-v3-pure', 'hardcore', cal_p);
-  add_pairs('cal', 'nnue-v4-native', 'hardcore', cal_p);
-  add_pairs('cal', 'nnue-v4-native', 'as-v2-pure', cal_p);
-  add_pairs('cal', 'nnue-v4-native', 'as-v3-pure', cal_p);
-  add_pairs('cal', id_h2_v2, 'nnue-v4-native', cal_p);
-  add_pairs('cal', id_h2_v3, 'nnue-v4-native', cal_p);
-  add_pairs('cal', id_h2_v2, 'as-v2-pure', opts.quick ? 2 : 4);
-  add_pairs('cal', id_h2_v3, 'as-v3-pure', opts.quick ? 2 : 4);
+  const stage1_jobs = [
+    ...make_pairs('pure_v3_vs_v2', 'as-v3-pure', 'as-v2-pure', opts.quick ? 8 : 100),
+    ...make_pairs('h2_v3_vs_v2', id_h2_v3, id_h2_v2, opts.quick ? 4 : 20),
+    ...make_pairs('black_hole_v3_vs_v2', id_h2_v3, id_h2_v2, opts.quick ? 4 : 15, {
+      ladder: false,
+      forced_scenario: 2,
+    }),
+    ...make_pairs('cal', 'hardcore', 'legacy-dificil', cal_p),
+    ...make_pairs('cal', 'as-v2-pure', 'legacy-dificil', cal_p),
+    ...make_pairs('cal', 'as-v2-pure', 'hardcore', cal_p),
+    ...make_pairs('cal', 'as-v3-pure', 'hardcore', cal_p),
+    ...make_pairs('cal', 'nnue-v4-native', 'hardcore', cal_p),
+    ...make_pairs('cal', 'nnue-v4-native', 'as-v2-pure', cal_p),
+    ...make_pairs('cal', 'nnue-v4-native', 'as-v3-pure', cal_p),
+    ...make_pairs('cal', id_h2_v2, 'nnue-v4-native', cal_p),
+    ...make_pairs('cal', id_h2_v3, 'nnue-v4-native', cal_p),
+    ...make_pairs('cal', id_h2_v2, 'as-v2-pure', opts.quick ? 2 : 4),
+    ...make_pairs('cal', id_h2_v3, 'as-v3-pure', opts.quick ? 2 : 4),
+  ];
 
-  // 5) Ponte 100ms <-> 2s + Confronto direto 2s (v3 vs v2)
-  add_pairs('bridge_2s_h2', id_d2_v2, id_h2_v2, opts.quick ? 2 : 4);
-  add_pairs('bridge_2s_h2', id_d2_v2, id_h2_v3, opts.quick ? 2 : 6);
-  add_pairs('deep2s_v3_vs_v2', id_d2_v3, id_d2_v2, opts.quick ? 2 : 10);
+  // Etapa 2: Deep Think 2s + ponte 100ms <-> 2s
+  const stage2_jobs = [
+    ...make_pairs('deep2s_v3_vs_v2', id_d2_v3, id_d2_v2, opts.quick ? 2 : 10),
+    ...make_pairs('bridge_2s_h2', id_d2_v2, id_h2_v3, opts.quick ? 2 : 6),
+    ...make_pairs('bridge_2s_h2', id_d2_v2, id_h2_v2, opts.quick ? 2 : 4),
+  ];
 
-  // 6) Ponte 2s <-> 10s (H=3) + Confronto direto 10s (v3 vs v2)
-  if (!opts.no_10s) {
-    add_pairs('bridge_10s_2s', id_d10_v2, id_d2_v2, opts.quick ? 1 : 3);
-    add_pairs('bridge_10s_2s', id_d10_v2, id_d2_v3, opts.quick ? 1 : 3);
-    add_pairs('deep10s_v3_vs_v2', id_d10_v3, id_d10_v2, opts.quick ? 1 : 4);
+  // Etapa 3: Deep H=3 10s + ponte 2s <-> 10s
+  const stage3_jobs = opts.no_10s
+    ? []
+    : [
+        ...make_pairs('deep10s_v3_vs_v2', id_d10_v3, id_d10_v2, opts.quick ? 1 : 4),
+        ...make_pairs('bridge_10s_2s', id_d10_v2, id_d2_v3, opts.quick ? 1 : 3),
+        ...make_pairs('bridge_10s_2s', id_d10_v2, id_d2_v2, opts.quick ? 1 : 3),
+      ];
+
+  const stages = [
+    { name: `Etapa 1/3 — Rapidas (${b_fast}ms) + Buraco Negro + Calibracao`, jobs: stage1_jobs },
+    { name: `Etapa 2/${opts.no_10s ? 2 : 3} — Deep Think (${b_mid}ms) + Ponte`, jobs: stage2_jobs },
+  ];
+  if (stage3_jobs.length > 0) {
+    stages.push({ name: `Etapa 3/3 — Deep H=3 (${b_deep}ms) + Ponte`, jobs: stage3_jobs });
   }
 
-  // Ordena jobs mais pesados primeiro e distribui em round-robin nos workers para balanceamento
-  const job_weight = (j) => roster_by_id[j.p1].budget + roster_by_id[j.p2].budget;
-  jobs.sort((a, b) => job_weight(b) - job_weight(a));
-
-  const buckets = Array.from({ length: opts.workers }, () => []);
-  jobs.forEach((job, idx) => buckets[idx % opts.workers].push(job));
+  const total_jobs = stages.reduce((acc, s) => acc + s.jobs.length, 0);
+  const block_totals = {};
+  for (const s of stages) {
+    for (const j of s.jobs) {
+      block_totals[j.block] = (block_totals[j.block] || 0) + 1;
+    }
+  }
 
   console.log(
-    `=== Avaliacao AlphaStar v3 (${jobs.length} partidas | ${opts.workers} workers x ${opts.threads} threads${opts.quick ? ' | QUICK' : ''}) ===`
+    `=== Avaliacao AlphaStar v3 (${total_jobs} partidas | ${opts.workers} workers x ${opts.threads} threads${opts.quick ? ' | QUICK' : ''}) ===`
   );
   console.log(`  v3: ${path.relative(ROOT_DIR, opts.v3_path)}`);
   console.log(`  v2: ${path.relative(ROOT_DIR, opts.v2_path)}`);
 
-  const t0 = performance.now();
-  let completed = 0;
-  const step_print = Math.max(1, Math.floor(jobs.length / 10));
+  const t_global = performance.now();
+  const all_matches = [];
+  const block_matches = {};
 
-  Promise.all(
-    buckets.map(
-      (chunk) =>
-        new Promise((resolve, reject) => {
-          if (chunk.length === 0) return resolve([]);
-          const w = new Worker(__filename, {
-            workerData: { jobs: chunk, roster_by_id, max_rounds: opts.max_rounds },
-          });
-          w.on('message', (msg) => {
-            if (msg.type === 'progress') {
-              completed += 1;
-              if (completed % step_print === 0 || completed === jobs.length) {
-                const sec = ((performance.now() - t0) / 1000).toFixed(0);
-                console.log(`  [${completed}/${jobs.length} | ${sec}s] ${msg.result.block}: ${msg.result.p1} vs ${msg.result.p2} -> ${msg.result.winner}`);
-              }
-            } else if (msg.type === 'done') {
-              resolve(msg.results);
-            }
-          });
-          w.on('error', reject);
-        })
-    )
-  ).then((batches) => {
-    const all_matches = batches.flat();
-    const elapsed_sec = ((performance.now() - t0) / 1000).toFixed(1);
+  function run_stage(stage) {
+    return new Promise((resolve, reject) => {
+      const t_stage = performance.now();
+      const buckets = Array.from({ length: opts.workers }, () => []);
+      stage.jobs.forEach((job, idx) => buckets[idx % opts.workers].push(job));
+
+      console.log(`\n--- ${stage.name} (${stage.jobs.length} partidas) ---`);
+
+      let stage_done = 0;
+      let last_fast_log_ms = 0;
+
+      Promise.all(
+        buckets.map(
+          (chunk) =>
+            new Promise((res_w, rej_w) => {
+              if (chunk.length === 0) return res_w([]);
+              const w = new Worker(__filename, {
+                workerData: { jobs: chunk, roster_by_id, max_rounds: opts.max_rounds },
+              });
+              w.on('message', (msg) => {
+                if (msg.type === 'progress') {
+                  const r = msg.result;
+                  stage_done += 1;
+                  all_matches.push(r);
+                  if (!block_matches[r.block]) block_matches[r.block] = [];
+                  block_matches[r.block].push(r);
+
+                  const meta = block_meta[r.block];
+                  const b_count = block_matches[r.block].length;
+                  const b_total = block_totals[r.block];
+                  const elapsed_s = (performance.now() - t_stage) / 1000;
+                  const eta_s = stage_done > 0 ? (elapsed_s / stage_done) * (stage.jobs.length - stage_done) : 0;
+                  const now = performance.now();
+
+                  // Imprime cada jogo nos blocos pesados/principais, ou a cada ~2.5s nos blocos rapidos
+                  const should_log =
+                    (meta && meta.verbose) ||
+                    r.block === 'bridge_2s_h2' ||
+                    r.block === 'bridge_10s_2s' ||
+                    b_count === b_total ||
+                    now - last_fast_log_ms >= 2500;
+
+                  if (should_log) {
+                    last_fast_log_ms = now;
+                    const winner_name =
+                      r.winner === 'team1' ? r.p1 : r.winner === 'team2' ? r.p2 : 'EMPATE';
+                    let partial_txt = '';
+                    if (meta) {
+                      const s = summarize_block(meta.label, meta.a, meta.b, block_matches[r.block]);
+                      partial_txt = ` | parcial v3: ${s.w}V-${s.d}E-${s.l}D (${(s.wr * 100).toFixed(1)}%, ΔElo ${s.delta_elo})`;
+                    }
+                    console.log(
+                      `  [${stage_done}/${stage.jobs.length} | ${fmt_dur(elapsed_s)} | ETA ~${fmt_dur(eta_s)}] ${r.p1} vs ${r.p2} -> ${winner_name} (${r.rounds}r)${partial_txt}`
+                    );
+                  }
+
+                  // Banner imediato assim que um bloco principal fecha 100%
+                  if (meta && b_count === b_total) {
+                    const s = summarize_block(meta.label, meta.a, meta.b, block_matches[r.block]);
+                    console.log(
+                      `  >>> [BLOCO CONCLUIDO] ${s.label}: v3 ${s.w}V-${s.d}E-${s.l}D (${(s.wr * 100).toFixed(1)}% | ΔElo ${s.delta_elo} | ${s.a_ms} vs ${s.b_ms} ms/t)`
+                    );
+                  }
+                } else if (msg.type === 'done') {
+                  res_w(msg.results);
+                }
+              });
+              w.on('error', rej_w);
+            })
+        )
+      )
+        .then(() => resolve())
+        .catch(reject);
+    });
+  }
+
+  (async () => {
+    for (let i = 0; i < stages.length; i += 1) {
+      await run_stage(stages[i]);
+      const is_last = i === stages.length - 1;
+      if (!is_last) {
+        const ladder_so_far = all_matches.filter((m) => m.ladder);
+        console.log(
+          '\n' +
+            format_ranking_table(
+              `Ranking Parcial apos ${stages[i].name.split('—')[0].trim()} (${all_matches.length}/${total_jobs} partidas | ${fmt_dur((performance.now() - t_global) / 1000)})`,
+              roster,
+              ladder_so_far
+            )
+        );
+      }
+    }
+
+    const elapsed_sec = ((performance.now() - t_global) / 1000).toFixed(1);
     const ladder_matches = all_matches.filter((m) => m.ladder);
-    const ratings = compute_ratings(
-      roster.map((r) => r.id),
-      ladder_matches,
-      { anchor_name: 'legacy-dificil', anchor_rating: 1000 }
-    );
 
     const blocks = [
-      summarize_block('1. Rede Pura (0.5ms)', 'as-v3-pure', 'as-v2-pure', all_matches.filter((m) => m.block === 'pure_v3_vs_v2')),
-      summarize_block(`2. Busca Rapida (${b_fast}ms)`, id_h2_v3, id_h2_v2, all_matches.filter((m) => m.block === 'h2_v3_vs_v2')),
-      summarize_block(`3. Buraco Negro / Cen.2 (${b_fast}ms)`, id_h2_v3, id_h2_v2, all_matches.filter((m) => m.block === 'black_hole_v3_vs_v2')),
-      summarize_block(`4. Deep Think (${b_mid}ms)`, id_d2_v3, id_d2_v2, all_matches.filter((m) => m.block === 'deep2s_v3_vs_v2')),
+      summarize_block('1. Rede Pura (0.5ms)', 'as-v3-pure', 'as-v2-pure', block_matches.pure_v3_vs_v2 || []),
+      summarize_block(`2. Busca Rapida (${b_fast}ms)`, id_h2_v3, id_h2_v2, block_matches.h2_v3_vs_v2 || []),
+      summarize_block(`3. Buraco Negro / Cen.2 (${b_fast}ms)`, id_h2_v3, id_h2_v2, block_matches.black_hole_v3_vs_v2 || []),
+      summarize_block(`4. Deep Think (${b_mid}ms)`, id_d2_v3, id_d2_v2, block_matches.deep2s_v3_vs_v2 || []),
     ];
     if (!opts.no_10s) {
       blocks.push(
-        summarize_block(`5. Deep H=3 (${b_deep}ms)`, id_d10_v3, id_d10_v2, all_matches.filter((m) => m.block === 'deep10s_v3_vs_v2'))
+        summarize_block(`5. Deep H=3 (${b_deep}ms)`, id_d10_v3, id_d10_v2, block_matches.deep10s_v3_vs_v2 || [])
       );
     }
 
     const lines = [];
-    lines.push(`# Relatorio de Avaliacao AlphaStar v3 (${all_matches.length} partidas | ${elapsed_sec}s)`);
+    lines.push(`# Relatorio Final — Avaliacao AlphaStar v3 (${all_matches.length} partidas | ${elapsed_sec}s)`);
     lines.push('');
     lines.push('## Confrontos Diretos (v3 vs v2)');
     lines.push('');
@@ -347,17 +467,8 @@ if (!isMainThread) {
         `| ${b.label} | **${b.w}-${b.d}-${b.l}** | **${(b.wr * 100).toFixed(1)}%** | ${b.delta_elo} | ${b.avg_rounds} | ${b.a_ms} vs ${b.b_ms} |`
       );
     }
-
     lines.push('');
-    lines.push('## Ranking Unificado em Escada Conectada (ancora: legacy-dificil = 1000 Elo)');
-    lines.push('');
-    lines.push('| # | Agente | Elo | Glicko-2 (±2RD) | V-E-D | Winrate | Rounds med. | ms/turno |');
-    lines.push('| :-: | :--- | ---: | ---: | :---: | ---: | ---: | ---: |');
-    ratings.leaderboard.forEach((row, idx) => {
-      lines.push(
-        `| ${idx + 1} | ${row.name} | **${row.elo}** | ${row.glicko_rating} ± ${2 * row.glicko_rd} | ${row.wins}-${row.draws}-${row.losses} | ${(row.winrate * 100).toFixed(1)}% | ${row.avg_rounds.toFixed(2)} | ${row.avg_ms_per_turn.toFixed(1)} ms |`
-      );
-    });
+    lines.push(format_ranking_table('Ranking Unificado em Escada Conectada (ancora: legacy-dificil = 1000 Elo)', roster, ladder_matches));
 
     const report = lines.join('\n');
     console.log('\n' + report);
@@ -367,5 +478,8 @@ if (!isMainThread) {
       fs.writeFileSync(opts.save, report + '\n', 'utf8');
       console.log(`\nRelatorio salvo em: ${opts.save}`);
     }
+  })().catch((err) => {
+    console.error(err);
+    process.exit(1);
   });
 }
