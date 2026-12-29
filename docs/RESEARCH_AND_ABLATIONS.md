@@ -74,10 +74,14 @@ Em 436 partidas em escada conectada (`scripts/bench_v3_eval.js`), o `v3` (870k p
 - **Resultado A/B (`100 ms`, 40 jogos espelhados):**
   - `nnue-v6-native` vs `nnue-v5-native`: **`22V–7E–11D` (`63,7%`, `+98 Elo`!)** → saltou de `1749` para **~`1847 Elo`** standalone (`+120 Elo` acima da rede pura `v3`!).
   - `alphastar-h2 (v6)` vs `alphastar-h2 (v5)`: **`17V–8E–15D` (`52,5%`, `+17 Elo`)** em `100 ms` e `50,0%` em `500 ms`.
-- **Cache Stage 2A→2B (`thorvarium_native.cpp`):** elimina os 2 forwards duplicados do Transformer por célula sobrevivente no Stage 2B (`268 → 224` evals/turno, ~16% menos forwards neurais sem alterar a matriz).
-- **Ablações negativas registradas nessa rodada:**
-  - *Cortar tempo do Stage 1 para aprofundar `T2`/`H=3` (`2×2` em `100 ms`, `3×3` em `500 ms`, `4×4` em `2s`) + truncar linhas no Nash:* perdeu nos 3 orçamentos (`47,5%` / `45,8%` / `43,8%`), provando que **a geração de planos no Stage 1 é o gargalo principal**. Revertido.
-  - *Fusão de sementes `v3+v4` + especialista Buraco Negro em `100 ms`:* neutro (`51,4%` geral, `45,8%` Buraco Negro). Não promovido.
+- **Cache Stage 2A→2B + NNUE 4× FMA AVX2 (`thorvarium_native.cpp`):**
+  - Cache Stage 2A→2B elimina os 2 forwards duplicados do Transformer por célula sobrevivente no Stage 2B (`268 → 224` evals/turno, ~16% menos forwards neurais).
+  - Tiling **4× FMA AVX2** em `NnueNet::forward` acelerou o Stage 1 em **`+20,3%` (`100 ms`: `6.012 → 7.235` evals/turno)** e **`+28,3%` (`500 ms`: `37.505 → 48.109` evals/turno)**.
+- **Ablações negativas registradas nessa rodada (revertidas / descartadas pela regra de ouro):**
+  - *Cortar tempo do Stage 1 para aprofundar `T2`/`H=3` (`2×2` em `100 ms`, `3×3` em `500 ms`, `4×4` em `2s`) + truncar linhas no Nash:* perdeu nos 3 orçamentos (`47,5%` / `45,8%` / `43,8%`), provando que **a geração de planos no Stage 1 é o gargalo principal**.
+  - *Fusão de sementes `v3+v4` + especialista Buraco Negro em `100 ms`:* neutro (`51,4%` geral, `45,8%` Buraco Negro).
+  - *Hill-climbing nave-a-nave no Stage 1 sobre `H=1` NNUE:* neutro/negativo (`51,0%` em `100 ms`, `45,8%` em `500 ms`) — refinar demais sobre `H=1` faz *overfitting* no avaliador raso.
+  - *`NNUE v7` alargada (`80→192→96→1`, 34k params):* perdeu para a `NNUE v6` (`80→128→64→1`) por **`40,0%` (`-70 Elo`)** standalone e **`45,0%` (`-35 Elo`)** no `alphastar-h2` (`val_mse` pior `0,1359` vs `0,1109` + 1,8× mais lenta por eval). **`NNUE v6` (`128×64` + AVX2) permanece como campeã.**
 
 ---
 

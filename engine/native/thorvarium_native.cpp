@@ -616,21 +616,44 @@ struct NnueNet {
   int total_params = 0;
   double blend = 0.0;
 
-  double forward(const float* in) const {
-    float buf_a[128], buf_b[128];
-    const float* cur = in;
-    float* nxt = buf_a;
+  __attribute__((optimize("fast-math", "unroll-loops")))
+  double forward(const float* __restrict__ in) const {
+    alignas(32) float buf_a[256];
+    alignas(32) float buf_b[256];
+    const float* __restrict__ cur = in;
+    float* __restrict__ nxt = buf_a;
     int offset = 0;
     for (int l = 0; l < n_layers; ++l) {
       const int fin = sizes[l];
       const int fout = sizes[l + 1];
-      const float* w = params + offset;
+      const float* __restrict__ w = params + offset;
       offset += fin * fout;
-      const float* b = params + offset;
+      const float* __restrict__ b = params + offset;
       offset += fout;
-      for (int o = 0; o < fout; ++o) {
+      int o = 0;
+      for (; o + 3 < fout; o += 4) {
+        const float* __restrict__ r0 = w + (o + 0) * fin;
+        const float* __restrict__ r1 = w + (o + 1) * fin;
+        const float* __restrict__ r2 = w + (o + 2) * fin;
+        const float* __restrict__ r3 = w + (o + 3) * fin;
+        float s0 = b[o + 0], s1 = b[o + 1], s2 = b[o + 2], s3 = b[o + 3];
+        #pragma omp simd reduction(+:s0,s1,s2,s3)
+        for (int i = 0; i < fin; ++i) {
+          const float ci = cur[i];
+          s0 += r0[i] * ci;
+          s1 += r1[i] * ci;
+          s2 += r2[i] * ci;
+          s3 += r3[i] * ci;
+        }
+        nxt[o + 0] = std::tanh(s0);
+        nxt[o + 1] = std::tanh(s1);
+        nxt[o + 2] = std::tanh(s2);
+        nxt[o + 3] = std::tanh(s3);
+      }
+      for (; o < fout; ++o) {
         float sum = b[o];
-        const float* row = w + o * fin;
+        const float* __restrict__ row = w + o * fin;
+        #pragma omp simd reduction(+:sum)
         for (int i = 0; i < fin; ++i) sum += row[i] * cur[i];
         nxt[o] = std::tanh(sum);
       }
