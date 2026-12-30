@@ -397,6 +397,76 @@ function run_sm_mcts_alphastar_native({
   };
 }
 
+function run_super_hybrid_alphastar_native({
+  eng,
+  my_seeds,
+  opp_seeds,
+  weights,
+  nn_sizes = null,
+  nn_params = null,
+  nn_blend = 0,
+  as_weights,
+  as_weights_2 = null,
+  ens_blend = 0,
+  as_value_blend = 0.35,
+  h2_weight = 0.32,
+  team = 1,
+  time_budget_ms = 500,
+  seed = 1,
+  pop_size = 28,
+  top_k = 8,
+  threads = 1,
+  flags = 0,
+}) {
+  if (!native || !native.runSuperHybridAlphaStar) {
+    throw new Error('Addon nativo C++ SuperHybrid AlphaStar não compilado');
+  }
+  const enemy_team = team === 1 ? 2 : 1;
+  const st = pack_engine_state(eng);
+  const my_buf = pack_plans_batch(my_seeds, team);
+  const opp_buf = pack_plans_batch(opp_seeds, enemy_team);
+  const w_buf = pack_eval_weights(weights);
+  const sizes_buf = nn_sizes ? Int32Array.from(nn_sizes) : new Int32Array(0);
+  const params_buf = nn_params instanceof Float32Array ? nn_params : Float32Array.from(nn_params || []);
+  const w2_buf = as_weights_2 instanceof Float32Array ? as_weights_2 : new Float32Array(0);
+
+  const res = native.runSuperHybridAlphaStar(
+    st,
+    my_buf,
+    opp_buf,
+    w_buf,
+    sizes_buf,
+    params_buf,
+    nn_blend,
+    as_weights,
+    w2_buf,
+    ens_blend,
+    as_value_blend,
+    h2_weight,
+    team,
+    time_budget_ms,
+    seed | 0,
+    pop_size,
+    top_k,
+    threads,
+    flags | 0
+  );
+
+  const plans = [];
+  for (let i = 0; i < res.topK; i += 1) {
+    plans.push(unpack_plan_from_buf(res.plans, i * 21));
+  }
+  const matrix = [];
+  for (let i = 0; i < res.topK; i += 1) {
+    const row = new Array(res.topM);
+    for (let j = 0; j < res.topM; j += 1) {
+      row[j] = res.matrix[i * res.topM + j];
+    }
+    matrix.push(row);
+  }
+  return { plans, matrix, evals: res.evals, as_evals: res.asEvals };
+}
+
 function test_rm_plus_matrix_native(matrix, iters = 25000, seed = 42) {
   if (!native || !native.testRmPlusMatrix) {
     throw new Error('Addon nativo C++ testRmPlusMatrix não compilado');
@@ -417,6 +487,7 @@ module.exports = {
   simulate_turn_native,
   run_double_oracle_native,
   run_double_oracle_alphastar_native,
+  run_super_hybrid_alphastar_native,
   run_sm_mcts_alphastar_native,
   test_rm_plus_matrix_native,
   alphastar_forward_native,

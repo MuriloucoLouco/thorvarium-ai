@@ -1174,6 +1174,7 @@ inline void combine_moves(const TeamPlan& t1, const TeamPlan& t2, Move out[7]) {
 
 #include "alphastar_cpp.hpp"
 #include "sm_mcts.hpp"
+#include "super_hybrid.hpp"
 
 // ---------------- N-API Bindings ----------------
 
@@ -2912,12 +2913,137 @@ static napi_value napi_test_rm_plus_matrix(napi_env env, napi_callback_info info
   return ta;
 }
 
+// runSuperHybridAlphaStar(stateF64, seedsMyF64, seedsOppF64, weightsF64, nnSizesI32, nnParamsF32, nnBlend,
+//                         asWeightsF32, asWeights2F32, ensBlend, asValueBlend, h2Weight, team, budgetMs, seed,
+//                         popSize, topK, threads, flags)
+static napi_value napi_run_super_hybrid_alphastar(napi_env env, napi_callback_info info) {
+  size_t argc = 19;
+  napi_value args[19];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  double *st_ptr, *my_ptr, *opp_ptr, *w_ptr;
+  size_t st_len, my_len, opp_len, w_len;
+  int32_t* nn_sizes_ptr = nullptr; size_t nn_sizes_len = 0;
+  float* nn_params_ptr = nullptr; size_t nn_params_len = 0;
+  float* as_ptr = nullptr; size_t as_len = 0;
+  float* as2_ptr = nullptr; size_t as2_len = 0;
+
+  if (argc < 19 || !get_f64_ptr(env, args[0], &st_ptr, &st_len) ||
+      !get_f64_ptr(env, args[1], &my_ptr, &my_len) ||
+      !get_f64_ptr(env, args[2], &opp_ptr, &opp_len) ||
+      !get_f64_ptr(env, args[3], &w_ptr, &w_len) ||
+      !get_f32_ptr(env, args[7], &as_ptr, &as_len) ||
+      as_len < thor::AlphaStarNetCPP::EXPECTED_LEN) {
+    napi_throw_type_error(env, nullptr, "Invalid buffers in runSuperHybridAlphaStar");
+    return nullptr;
+  }
+
+  thor::NnueNet nn{};
+  double nn_blend = 0.0, ens_blend = 0.0, as_value_blend = 0.35, h2_weight = 0.32, budget_ms = 500.0;
+  int32_t team = 1, seed = 1, pop_size = 28, top_k = 8, threads = 1, flags = 0;
+  napi_get_value_double(env, args[6], &nn_blend);
+  if (nn_blend > 0.0 && get_i32_ptr(env, args[4], &nn_sizes_ptr, &nn_sizes_len) &&
+      get_f32_ptr(env, args[5], &nn_params_ptr, &nn_params_len) && nn_sizes_len >= 2) {
+    nn.enabled = true;
+    nn.n_layers = static_cast<int>(nn_sizes_len) - 1;
+    for (size_t i = 0; i < nn_sizes_len && i < 5; ++i) nn.sizes[i] = nn_sizes_ptr[i];
+    nn.params = nn_params_ptr;
+    nn.total_params = static_cast<int>(nn_params_len);
+    nn.blend = nn_blend;
+  }
+
+  thor::AlphaStarNetCPP as_net2{};
+  if (get_f32_ptr(env, args[8], &as2_ptr, &as2_len) && as2_len >= thor::AlphaStarNetCPP::EXPECTED_LEN) {
+    as_net2 = thor::AlphaStarNetCPP::from_weights(as2_ptr, as2_len);
+  }
+  napi_get_value_double(env, args[9], &ens_blend);
+  napi_get_value_double(env, args[10], &as_value_blend);
+  napi_get_value_double(env, args[11], &h2_weight);
+  napi_get_value_int32(env, args[12], &team);
+  napi_get_value_double(env, args[13], &budget_ms);
+  napi_get_value_int32(env, args[14], &seed);
+  napi_get_value_int32(env, args[15], &pop_size);
+  napi_get_value_int32(env, args[16], &top_k);
+  napi_get_value_int32(env, args[17], &threads);
+  napi_get_value_int32(env, args[18], &flags);
+  threads = std::max(1, std::min(16, threads));
+
+  const thor::AlphaStarNetCPP as_net = thor::AlphaStarNetCPP::from_weights(as_ptr, as_len);
+  const int enemy_team = (team == 1) ? 2 : 1;
+  const thor::State base_st = thor::unpack_state(st_ptr, st_len);
+  const thor::EvalWeights w = {
+    w_ptr[0], w_ptr[1], w_ptr[2], w_ptr[3], w_ptr[4],
+    w_ptr[5], w_ptr[6], w_ptr[7], w_ptr[8], w_ptr[9]
+  };
+
+  const int n_my_seeds = static_cast<int>(my_len / 21);
+  const int n_opp_seeds = static_cast<int>(opp_len / 21);
+  std::vector<thor::TeamPlan> my_seeds, opp_pool;
+  for (int i = 0; i < n_my_seeds; ++i) {
+    auto p = thor::unpack_team_plan(my_ptr + i * 21, team);
+    thor::sanitize_team_plan(base_st, team, p);
+    my_seeds.push_back(p);
+  }
+  for (int i = 0; i < n_opp_seeds; ++i) {
+    auto p = thor::unpack_team_plan(opp_ptr + i * 21, enemy_team);
+    thor::sanitize_team_plan(base_st, enemy_team, p);
+    opp_pool.push_back(p);
+  }
+
+  auto res = thor::run_super_hybrid_search(
+      base_st, team, my_seeds, opp_pool, as_net, as_net2, ens_blend,
+      as_value_blend, h2_weight, budget_ms, seed, pop_size, top_k, threads, flags,
+      [&](const thor::State& s) { return thor::evaluate_state_cpp(s, team, w, nn); },
+      [&](thor::State& s, const thor::Move combined[7]) { thor::resolve_turn(s, combined); },
+      [&](const thor::State& s, int tm, thor::TeamPlan& p) { thor::sanitize_team_plan(s, tm, p); },
+      [&](const thor::TeamPlan& p1, const thor::TeamPlan& p2, thor::Move out[7]) { thor::combine_moves(p1, p2, out); },
+      [&](const thor::State& s, int tm, const thor::TeamPlan& p, double sp, double sa, thor::Rng& r) {
+        return thor::mutate_plan(s, tm, p, sp, sa, r);
+      },
+      [&](const thor::TeamPlan& p1, const thor::TeamPlan& p2, thor::Rng& r) {
+        return thor::crossover_plan(p1, p2, r);
+      });
+
+  napi_value out_obj;
+  napi_create_object(env, &out_obj);
+
+  napi_value plans_ab, plans_ta;
+  void* plans_data = nullptr;
+  napi_create_arraybuffer(env, res.top_k * 21 * sizeof(double), &plans_data, &plans_ab);
+  napi_create_typedarray(env, napi_float64_array, res.top_k * 21, plans_ab, 0, &plans_ta);
+  double* plans_out = static_cast<double*>(plans_data);
+  for (int i = 0; i < res.top_k; ++i) {
+    thor::pack_team_plan(res.plans[i], plans_out + i * 21);
+  }
+
+  napi_value mat_ab, mat_ta;
+  void* mat_data = nullptr;
+  napi_create_arraybuffer(env, res.top_k * res.top_m * sizeof(double), &mat_data, &mat_ab);
+  napi_create_typedarray(env, napi_float64_array, res.top_k * res.top_m, mat_ab, 0, &mat_ta);
+  std::memcpy(mat_data, res.matrix.data(), sizeof(double) * res.top_k * res.top_m);
+
+  napi_value v_k, v_m, v_evals, v_as_evals;
+  napi_create_int32(env, res.top_k, &v_k);
+  napi_create_int32(env, res.top_m, &v_m);
+  napi_create_int32(env, res.evals, &v_evals);
+  napi_create_int32(env, res.as_evals, &v_as_evals);
+
+  napi_set_named_property(env, out_obj, "plans", plans_ta);
+  napi_set_named_property(env, out_obj, "matrix", mat_ta);
+  napi_set_named_property(env, out_obj, "topK", v_k);
+  napi_set_named_property(env, out_obj, "topM", v_m);
+  napi_set_named_property(env, out_obj, "evals", v_evals);
+  napi_set_named_property(env, out_obj, "asEvals", v_as_evals);
+  return out_obj;
+}
+
 static napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor props[] = {
     {"simulateTurn", nullptr, napi_simulate_turn, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"runDoubleOracle", nullptr, napi_run_double_oracle, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"runDoubleOracleH2", nullptr, napi_run_double_oracle_h2, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"runDoubleOracleAlphaStar", nullptr, napi_run_double_oracle_alphastar, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"runSuperHybridAlphaStar", nullptr, napi_run_super_hybrid_alphastar, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"runSmMctsAlphaStar", nullptr, napi_run_sm_mcts_alphastar, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"testRmPlusMatrix", nullptr, napi_test_rm_plus_matrix, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"alphastarForward", nullptr, napi_alphastar_forward, nullptr, nullptr, nullptr, napi_default, nullptr},

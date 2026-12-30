@@ -88,4 +88,8 @@ test('SM-MCTS-RM+ builds a growing multi-ply tree on real Thorvarium state', () 
 
   const chosen = a1.plan_turn(eng, 1, { time_budget_ms: 120, seed: 42, rng });
   assert.ok(Array.isArray(chosen) && chosen.length === 3);
+
+  const sh = create_agent('super-hybrid-v6');
+  const sh_move = sh.plan_turn(eng, 1, { time_budget_ms: 120, seed: 42, rng });
+  assert.ok(Array.isArray(sh_move) && sh_move.length === 3);
 });

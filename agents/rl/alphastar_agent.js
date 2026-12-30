@@ -6,6 +6,7 @@ const {
   is_native_available,
   run_double_oracle_native,
   run_double_oracle_alphastar_native,
+  run_super_hybrid_alphastar_native,
   run_sm_mcts_alphastar_native,
   alphastar_forward_native,
 } = require('../../engine/native/index.js');
@@ -437,9 +438,170 @@ function create_sm_mcts_agent({
   };
 }
 
+const SH_FLAG_AR_TURN2 = 1 << 0;
+const SH_FLAG_NASH_PRUNE = 1 << 1;
+const SH_FLAG_ENS_VALUE = 1 << 2;
+const SH_FLAG_COORD_POLISH = 1 << 3;
+const SH_FLAG_NASH_COUNTER = 1 << 4;
+const SH_FLAG_FAST_H3 = 1 << 5;
+
+/**
+ * Agente Super-Hybrid v6 (fork isolado para loop iterativo FunSearch/AlphaEvolve):
+ * Mantém `alphastar-h2` e `alphastar-deep` 100% congelados para A/B limpo.
+ */
+function create_super_hybrid_agent({
+  name = 'super-hybrid-v6',
+  model_path = DEFAULT_ALPHASTAR_JSON_PATH,
+  model_path_2 = null,
+  ens_blend = 0.0,
+  nnue_model_path = null,
+  nn_blend = 0.45,
+  as_value_blend = 0.35,
+  h2_weight = 0.32,
+  weights = DEFAULT_WEIGHTS,
+  evolved_loadouts = null,
+  my_neural_seeds = 8,
+  opp_neural_seeds = 5,
+  my_net2_seeds = 0,
+  opp_net2_seeds = 0,
+  pop_size = 28,
+  top_k = 8,
+  regret_iters = 250,
+  threads = 1,
+  use_regime = true,
+  adaptive_time = true,
+  flags = SH_FLAG_AR_TURN2 | SH_FLAG_NASH_PRUNE,
+  use_tactical_seeds = false,
+} = {}) {
+  const net = load_alphastar_net(model_path);
+  const net2 = model_path_2 && fs.existsSync(model_path_2) ? load_alphastar_net(model_path_2) : null;
+  let nn_sizes = null;
+  let nn_params = null;
+  if (nn_blend > 0 && nnue_model_path && fs.existsSync(nnue_model_path)) {
+    const data = JSON.parse(fs.readFileSync(nnue_model_path, 'utf8'));
+    const mlp = CompactMLP.fromJSON(data.network || data);
+    nn_sizes = mlp.sizes;
+    nn_params = mlp.get_flat_params();
+  }
+
+  return {
+    name,
+    paradigm: 'super-hybrid-v6-ar-nash-ensemble',
+    choose_loadout({ equipe, seed, rng }) {
+      const r = rng || mulberry32(seed || 1);
+      return choose_alphastar_loadout(equipe, r, evolved_loadouts);
+    },
+    plan_turn(eng, team, { time_budget_ms = 500, match_budget_remaining_ms = null, seed = 1, rng } = {}) {
+      const r = rng || mulberry32(seed || 1);
+      const enemy_team = team === 1 ? 2 : 1;
+
+      const regime_info = use_regime
+        ? classify_regime(eng, team, weights)
+        : { weights, h2_mult: 1.0, pikl_lambda: 0.05, criticality: 1.0, obvious_blowout: false, my_alive: 3, opp_alive: 3 };
+
+      const eff_budget_ms = allocate_turn_budget(time_budget_ms, regime_info, {
+        match_budget_remaining_ms,
+        adaptive_time: adaptive_time && use_regime,
+      });
+      const eff_weights = regime_info.weights;
+      const eff_h2_weight = Math.min(0.65, h2_weight * regime_info.h2_mult);
+
+      const dyn_my_seeds =
+        eff_budget_ms >= 8000 ? Math.max(my_neural_seeds, 20)
+          : eff_budget_ms >= 4000 ? Math.max(my_neural_seeds, 16)
+            : eff_budget_ms >= 1100 ? Math.max(my_neural_seeds, 14)
+              : eff_budget_ms >= 350 ? Math.max(my_neural_seeds, 10) : my_neural_seeds;
+      const dyn_opp_seeds =
+        eff_budget_ms >= 8000 ? Math.max(opp_neural_seeds, 12)
+          : eff_budget_ms >= 4000 ? Math.max(opp_neural_seeds, 10)
+            : eff_budget_ms >= 1100 ? Math.max(opp_neural_seeds, 8)
+              : eff_budget_ms >= 350 ? Math.max(opp_neural_seeds, 6) : opp_neural_seeds;
+      const dyn_pop =
+        eff_budget_ms >= 15000 ? Math.max(pop_size, 120)
+          : eff_budget_ms >= 8000 ? Math.max(pop_size, 96)
+            : eff_budget_ms >= 4000 ? Math.max(pop_size, 80)
+              : eff_budget_ms >= 1100 ? Math.max(pop_size, 64)
+                : eff_budget_ms >= 350 ? Math.max(pop_size, 44) : pop_size;
+      const dyn_top_k =
+        eff_budget_ms >= 15000 ? Math.max(top_k, 20)
+          : eff_budget_ms >= 8000 ? Math.max(top_k, 18)
+            : eff_budget_ms >= 4000 ? Math.max(top_k, 16)
+              : eff_budget_ms >= 1100 ? Math.max(top_k, 14)
+                : eff_budget_ms >= 350 ? Math.max(top_k, 10) : top_k;
+
+      const t0 = performance.now();
+      const my_neural = sample_alphastar_seeds(eng, team, net, dyn_my_seeds, r);
+      const opp_neural = sample_alphastar_seeds(eng, enemy_team, net, dyn_opp_seeds, r);
+
+      if (!is_native_available() || !net || !net.raw_weights) {
+        return my_neural[0] || generate_candidates(eng, team, 1, r, eff_weights)[0];
+      }
+
+      const my_extra = [];
+      const opp_extra = [];
+      if (net2 && my_net2_seeds > 0) {
+        my_extra.push(...sample_alphastar_seeds(eng, team, net2, my_net2_seeds, r));
+      }
+      if (net2 && opp_net2_seeds > 0) {
+        opp_extra.push(...sample_alphastar_seeds(eng, enemy_team, net2, opp_net2_seeds, r));
+      }
+      if (use_tactical_seeds) {
+        const { generate_surgical_tactical_seeds } = require('../search/surgical_seeds.js');
+        my_extra.push(...generate_surgical_tactical_seeds(eng, team));
+      }
+
+      const my_heur = generate_candidates(eng, team, 4, r, eff_weights);
+      const opp_heur = generate_candidates(eng, enemy_team, 3, r, DEFAULT_WEIGHTS);
+      const my_seeds = [...my_neural, ...my_extra, ...my_heur];
+      const opp_seeds = [...opp_neural, ...opp_extra, ...opp_heur];
+
+      const elapsed = performance.now() - t0;
+      const search_budget = Math.max(20, eff_budget_ms - elapsed);
+
+      const res = run_super_hybrid_alphastar_native({
+        eng,
+        my_seeds,
+        opp_seeds,
+        weights: eff_weights,
+        nn_sizes,
+        nn_params,
+        nn_blend: nn_params ? nn_blend : 0.0,
+        as_weights: net.raw_weights,
+        as_weights_2: net2 && net2.raw_weights ? net2.raw_weights : null,
+        ens_blend: net2 ? ens_blend : 0.0,
+        as_value_blend,
+        h2_weight: eff_h2_weight,
+        team,
+        time_budget_ms: search_budget,
+        seed,
+        pop_size: dyn_pop,
+        top_k: dyn_top_k,
+        threads,
+        flags,
+      });
+
+      if (!res.plans || res.plans.length === 0) return my_seeds[0];
+      if (res.plans.length === 1) return res.plans[0];
+
+      const row_strategy = solve_nash_regret_matching(res.matrix, regret_iters, {
+        use_cfr_plus: search_budget >= 350,
+      }).row_strategy;
+      const chosen_idx = sample_distribution(row_strategy, r);
+      return res.plans[chosen_idx] || res.plans[0];
+    },
+  };
+}
+
 module.exports = {
   create_alphastar_pure_agent,
   create_alphastar_search_agent,
   create_alphastar_h2_agent,
   create_sm_mcts_agent,
+  create_super_hybrid_agent,
+  SH_FLAG_AR_TURN2,
+  SH_FLAG_NASH_PRUNE,
+  SH_FLAG_ENS_VALUE,
+  SH_FLAG_COORD_POLISH,
+  SH_FLAG_NASH_COUNTER,
+  SH_FLAG_FAST_H3,
 };

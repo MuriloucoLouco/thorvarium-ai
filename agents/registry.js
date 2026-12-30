@@ -16,6 +16,7 @@ const {
   create_alphastar_search_agent,
   create_alphastar_h2_agent,
   create_sm_mcts_agent,
+  create_super_hybrid_agent,
 } = require('./rl/alphastar_agent.js');
 const { DEFAULT_ALPHASTAR_JSON_PATH } = require('./rl/alphastar_net.js');
 const { DEFAULT_LOADOUTS_MODEL_PATH } = require('./evolution/loadout_coevo.js');
@@ -368,6 +369,29 @@ function create_agent(id, options = {}) {
         ...options,
       });
     }
+    case 'super-hybrid-v6': {
+      const weights = options.weights || load_evolved_weights(options.weights_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      const default_nn = fs.existsSync(DEFAULT_NNUE_V7_MODEL_PATH)
+        ? DEFAULT_NNUE_V7_MODEL_PATH
+        : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
+          ? DEFAULT_NNUE_V6_MODEL_PATH
+          : DEFAULT_NNUE_V3_MODEL_PATH;
+      return create_super_hybrid_agent({
+        name: 'super-hybrid-v6',
+        model_path: options.model_path || DEFAULT_ALPHASTAR_JSON_PATH,
+        nnue_model_path: options.nnue_model_path || default_nn,
+        nn_blend: options.nn_blend ?? 0.45,
+        as_value_blend: options.as_value_blend ?? 0.35,
+        h2_weight: options.h2_weight ?? 0.32,
+        pop_size: options.pop_size ?? 28,
+        top_k: options.top_k ?? 8,
+        weights,
+        evolved_loadouts,
+        ...options,
+      });
+    }
     default:
       throw new Error(`Agente desconhecido: "${id}"`);
   }
@@ -410,7 +434,7 @@ function list_available_agents() {
     base.push('policy-pure', 'alphazero-native');
   }
   if (fs.existsSync(DEFAULT_ALPHASTAR_JSON_PATH)) {
-    base.push('alphastar-pure', 'alphastar-search', 'alphastar-h2', 'alphastar-deep', 'sm-mcts-v6');
+    base.push('alphastar-pure', 'alphastar-search', 'alphastar-h2', 'alphastar-deep', 'sm-mcts-v6', 'super-hybrid-v6');
   }
   return base;
 }
