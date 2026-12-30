@@ -444,6 +444,7 @@ const SH_FLAG_ENS_VALUE = 1 << 2;
 const SH_FLAG_COORD_POLISH = 1 << 3;
 const SH_FLAG_NASH_COUNTER = 1 << 4;
 const SH_FLAG_FAST_H3 = 1 << 5;
+const SH_FLAG_NNUE_4X4 = 1 << 6;
 
 /**
  * Agente Super-Hybrid v6 (fork isolado para loop iterativo FunSearch/AlphaEvolve):
@@ -604,4 +605,5 @@ module.exports = {
   SH_FLAG_COORD_POLISH,
   SH_FLAG_NASH_COUNTER,
   SH_FLAG_FAST_H3,
+  SH_FLAG_NNUE_4X4,
 };

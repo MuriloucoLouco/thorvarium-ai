@@ -19,6 +19,7 @@ static constexpr int32_t SH_FLAG_ENS_VALUE     = 1 << 2; // Dual-brain (v5+v3) e
 static constexpr int32_t SH_FLAG_COORD_POLISH  = 1 << 3; // Stage-1 per-ship coordinate & weapon/target polish
 static constexpr int32_t SH_FLAG_NASH_COUNTER  = 1 << 4; // Stage-1 exact CFR+ Nash opp counter-search
 static constexpr int32_t SH_FLAG_FAST_H3       = 1 << 5; // Selective H=3 at >= 400ms on top active Nash pairs
+static constexpr int32_t SH_FLAG_NNUE_4X4      = 1 << 6; // NNUE-screened 4x4 Turn-2 Mini-Nash + selective H=3
 
 struct SuperHybridResult {
   std::vector<TeamPlan> plans;
@@ -63,6 +64,7 @@ inline SuperHybridResult run_super_hybrid_search(
   const bool use_coord_polish = (flags & SH_FLAG_COORD_POLISH) != 0;
   const bool use_nash_counter = (flags & SH_FLAG_NASH_COUNTER) != 0;
   const bool use_fast_h3 = (flags & SH_FLAG_FAST_H3) != 0;
+  const bool use_nnue_4x4 = (flags & SH_FLAG_NNUE_4X4) != 0;
 
   Rng rng(static_cast<uint32_t>(seed));
   const auto t0 = std::chrono::steady_clock::now();
@@ -79,7 +81,7 @@ inline SuperHybridResult run_super_hybrid_search(
   const bool is_endgame_duel = (my_alive_cnt <= 2 && opp_alive_cnt <= 2);
 
   const int t2_samples = (h2_weight > 0.0)
-    ? ((budget_ms >= 7500.0) ? 4 : ((budget_ms >= 1100.0) ? 3 : ((budget_ms >= 350.0) ? 2 : 1)))
+    ? ((budget_ms >= 1800.0) ? 4 : ((budget_ms >= 350.0) ? 3 : 1))
     : 0;
   const bool do_h3_cfg = (h2_weight > 0.0 && (
       budget_ms >= 3500.0 ||
@@ -96,12 +98,12 @@ inline SuperHybridResult run_super_hybrid_search(
   const double net_cost_scale = (static_cast<double>(as_net.d_model) / 128.0) *
                                 (static_cast<double>(as_net.d_model) / 128.0) *
                                 (static_cast<double>(as_net.n_layers) / 3.0);
-  const double est_fwd_ms = 0.118 * net_cost_scale * (use_ens_val ? (1.0 + 0.35 * ens_blend) : 1.0);
+  const double est_fwd_ms = 0.082 * net_cost_scale * (use_ens_val ? (1.0 + 0.35 * ens_blend) : 1.0);
   const double extra_h3_fwds = do_h4_cfg ? 8.0 : (do_h3_cfg ? 4.5 : 0.0);
   const double eff_k_h2 = (top_k >= 6) ? std::max(4.0, std::ceil(top_k * 0.55)) : static_cast<double>(top_k);
   const double est_h1_ms = (top_k * max_opp_pool * 2.0 * est_fwd_ms) / threads;
   const double est_h2_ms = (t2_samples > 0)
-    ? (eff_k_h2 * max_opp_pool * (use_nash_prune ? 0.72 : 1.0) * (2.0 * t2_samples * t2_samples + extra_h3_fwds) * est_fwd_ms) / threads
+    ? (eff_k_h2 * max_opp_pool * (use_nnue_4x4 ? 3.5 : ((use_nash_prune ? 0.72 : 1.0) * (2.0 * t2_samples * t2_samples + extra_h3_fwds))) * est_fwd_ms) / threads
     : 0.0;
   const double est_stage2_ms = std::min(budget_ms * 0.58, est_h1_ms + est_h2_ms);
   const double stage1_deadline = std::max(10.0, budget_ms * 0.90 - est_stage2_ms);
@@ -424,16 +426,14 @@ inline SuperHybridResult run_super_hybrid_search(
       }
     }
     std::sort(row_order.begin(), row_order.end(), [&](int a, int b) { return row_rank[a] > row_rank[b]; });
-    const int survive_k = (final_k >= 6) ? std::max(4, static_cast<int>(std::ceil(final_k * 0.55))) : final_k;
+    const int survive_k = (final_k >= 6)
+      ? ((t2_samples >= 3 && budget_ms < 1000.0) ? 5 : std::max(4, static_cast<int>(std::ceil(final_k * 0.55))))
+      : final_k;
 
-    // Column priority order for active-column pruning
+    // Full column coverage (active_cols = final_m) so no opponent EMP counter is ever blind-spotted
     std::vector<int> col_order(final_m);
     for (int j = 0; j < final_m; ++j) col_order[j] = j;
-    int active_cols = final_m;
-    if (use_nash_prune && final_m >= 7) {
-      std::sort(col_order.begin(), col_order.end(), [&](int a, int b) { return col_prob[a] > col_prob[b]; });
-      active_cols = std::max(6, static_cast<int>(std::ceil(final_m * 0.68)));
-    }
+    const int active_cols = final_m;
 
     std::vector<int> deep_cells;
     deep_cells.reserve(survive_k * active_cols);
@@ -458,6 +458,144 @@ inline SuperHybridResult run_super_hybrid_search(
       const double score1 = score1_cache[idx];
       const AlphaStarNetCPP::Output& out1_my = out1_my_cache[idx];
       const AlphaStarNetCPP::Output& out1_opp = out1_opp_cache[idx];
+
+      // Step A: NNUE-Screened 4x4 Turn-2 Mini-Nash + Selective Transformer & H=3 Refinement
+      if (use_nnue_4x4 && budget_ms >= 350.0 && now_ms < budget_ms * 0.87) {
+        constexpr int R = 4;
+        Rng local_rng(static_cast<uint32_t>(seed * 131 + idx * 17 + 7));
+        TeamPlan my_t2[R], opp_t2[R];
+        my_t2[0] = decode_t2_greedy(sim1, team, out1_my, local_rng);
+        opp_t2[0] = decode_t2_greedy(sim1, enemy_team, out1_opp, local_rng);
+        static constexpr float temps[R] = {0.0f, 0.50f, 0.80f, 1.05f};
+        for (int r = 1; r < R; ++r) {
+          my_t2[r] = as_net.decode_plan_ar(sim1, team, out1_my, temps[r], &local_rng);
+          opp_t2[r] = as_net.decode_plan_ar(sim1, enemy_team, out1_opp, temps[r], &local_rng);
+        }
+
+        Move combined[7];
+        double sub_mat[4][4];
+        double tac_mat[4][4];
+        State sim2_arr[4][4];
+        uint8_t sim2_nonterm[4][4] = {};
+
+        // 1) Simulate all 16 Turn-2 outcomes & score cheaply with NNUE (~0.08ms total)
+        for (int a = 0; a < R; ++a) {
+          for (int b = 0; b < R; ++b) {
+            State sim2 = sim1;
+            if (team == 1) combine_moves_fn(my_t2[a], opp_t2[b], combined);
+            else combine_moves_fn(opp_t2[b], my_t2[a], combined);
+            resolve_turn_fn(sim2, combined);
+            evals += 1;
+            if (sim2.outcome != 0) {
+              const double tv = (sim2.outcome == 3) ? 0.0 : ((sim2.outcome == team) ? 10000.0 : -10000.0);
+              sub_mat[a][b] = tv;
+              tac_mat[a][b] = tv;
+            } else {
+              const double v2_tac = eval_tac_fn(sim2);
+              sub_mat[a][b] = v2_tac;
+              tac_mat[a][b] = v2_tac;
+              sim2_arr[a][b] = sim2;
+              sim2_nonterm[a][b] = 1;
+            }
+          }
+        }
+
+        // 2) Solve 4x4 NNUE Mini-Nash to identify top active cells
+        double rp2[4] = {0, 0, 0, 0}, cp2[4] = {0, 0, 0, 0};
+        solve_mini_nash(sub_mat, R, rp2, cp2);
+
+        struct CellCand { int a, b; double prob; };
+        CellCand cands[16];
+        int n_cands = 0;
+        for (int a = 0; a < R; ++a) {
+          for (int b = 0; b < R; ++b) {
+            if (sim2_nonterm[a][b]) {
+              cands[n_cands++] = {a, b, rp2[a] * cp2[b]};
+            }
+          }
+        }
+        std::sort(cands, cands + n_cands, [](const CellCand& x, const CellCand& y) { return x.prob > y.prob; });
+
+        // 3) Run Transformer forward ONLY on top <= 3 non-terminal cells + exact delta calibration
+        const int n_refine = std::min(3, n_cands);
+        uint8_t refined[4][4] = {};
+        AlphaStarNetCPP::Output out2_my_arr[4][4];
+        AlphaStarNetCPP::Output out2_opp_arr[4][4];
+        double ref_delta_sum = 0.0;
+        int ref_cnt = 0;
+        for (int ci = 0; ci < n_refine; ++ci) {
+          const int a = cands[ci].a;
+          const int b = cands[ci].b;
+          as_net.forward_state_pair(sim2_arr[a][b], team, out2_my_arr[a][b], enemy_team, out2_opp_arr[a][b], ci < 2);
+          as_evals += 2;
+          const double v2_as = 0.5 * (static_cast<double>(out2_my_arr[a][b].value) -
+                                      static_cast<double>(out2_opp_arr[a][b].value)) * 1800.0;
+          const double v2_blend = (1.0 - as_value_blend) * tac_mat[a][b] + as_value_blend * v2_as;
+          sub_mat[a][b] = v2_blend;
+          ref_delta_sum += (v2_blend - tac_mat[a][b]);
+          ref_cnt += 1;
+          refined[a][b] = 1;
+        }
+        if (ref_cnt > 0) {
+          const double mean_ref_d = ref_delta_sum / ref_cnt;
+          for (int a = 0; a < R; ++a) {
+            for (int b = 0; b < R; ++b) {
+              if (sim2_nonterm[a][b] && !refined[a][b]) sub_mat[a][b] += mean_ref_d;
+            }
+          }
+        }
+
+        // 4) Selective H=3 lookahead on top 1-2 active Nash cells
+        if (now_ms < budget_ms * 0.84 && n_refine > 0) {
+          const int n_h3 = std::min(2, n_refine);
+          double h3_delta_sum = 0.0;
+          int h3_cnt = 0;
+          uint8_t h3_done[4][4] = {};
+          const double local_h3_w = 0.28;
+          for (int ci = 0; ci < n_h3; ++ci) {
+            if (ci >= 1 && cands[ci].prob < 0.22) break;
+            const int a = cands[ci].a;
+            const int b = cands[ci].b;
+            const State& sim2 = sim2_arr[a][b];
+            const TeamPlan my_t3 = decode_t2_greedy(sim2, team, out2_my_arr[a][b], local_rng);
+            const TeamPlan opp_t3 = decode_t2_greedy(sim2, enemy_team, out2_opp_arr[a][b], local_rng);
+            State sim3 = sim2;
+            if (team == 1) combine_moves_fn(my_t3, opp_t3, combined);
+            else combine_moves_fn(opp_t3, my_t3, combined);
+            resolve_turn_fn(sim3, combined);
+            evals += 1;
+            double s3 = 0.0;
+            if (sim3.outcome != 0) {
+              s3 = (sim3.outcome == 3) ? 0.0 : ((sim3.outcome == team) ? 10000.0 : -10000.0);
+            } else {
+              AlphaStarNetCPP::Output out3_my{}, out3_opp{};
+              as_net.forward_state_pair(sim3, team, out3_my, enemy_team, out3_opp, false);
+              as_evals += 2;
+              const double v3_as = 0.5 * (static_cast<double>(out3_my.value) - static_cast<double>(out3_opp.value)) * 1800.0;
+              const double v3_tac = eval_tac_fn(sim3);
+              s3 = (1.0 - as_value_blend) * v3_tac + as_value_blend * v3_as;
+            }
+            const double prev_s2 = sub_mat[a][b];
+            sub_mat[a][b] = (1.0 - local_h3_w) * prev_s2 + local_h3_w * s3;
+            h3_delta_sum += (sub_mat[a][b] - prev_s2);
+            h3_cnt += 1;
+            h3_done[a][b] = 1;
+          }
+          if (h3_cnt > 0) {
+            const double mean_h3_d = h3_delta_sum / h3_cnt;
+            for (int a = 0; a < R; ++a) {
+              for (int b = 0; b < R; ++b) {
+                if (sim2_nonterm[a][b] && !h3_done[a][b]) sub_mat[a][b] += mean_h3_d;
+              }
+            }
+          }
+        }
+
+        const double score2 = solve_mini_nash(sub_mat, R);
+        mat_buf[idx] = (1.0 - h2_weight) * score1 + h2_weight * score2;
+        cell_h2_done[idx] = 1;
+        continue;
+      }
 
       const int R = (now_ms < budget_ms * 0.85) ? t2_samples : 1;
       const bool do_h3 = do_h3_cfg && (now_ms < budget_ms * 0.83);

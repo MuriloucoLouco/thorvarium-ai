@@ -163,8 +163,10 @@ function generate_surgical_tactical_seeds(eng, team) {
     seeds.push(plan);
   }
 
-  // 3) Defensive Shield / EMP Counter + Perpendicular Juke Seed
+  // 3) Defensive Shield / EMP Counter + Perpendicular Juke + Anti-EMP Spread Seed
   {
+    const emp_enemies = enemies.filter((e) => e.arma1 === WEAPONS.EMP || e.arma2 === WEAPONS.EMP);
+    const placed = [];
     const plan = own.map((s) => {
       let nearest = enemies[0];
       let min_d = Math.hypot(nearest.x - s.x, nearest.y - s.y);
@@ -172,10 +174,28 @@ function generate_surgical_tactical_seeds(eng, team) {
         const d = Math.hypot(enemies[i].x - s.x, enemies[i].y - s.y);
         if (d < min_d) { min_d = d; nearest = enemies[i]; }
       }
+      const emp_danger = emp_enemies.some((e) => Math.hypot(e.x - s.x, e.y - s.y) < 220);
       const ang_away = Math.atan2(s.y - nearest.y, s.x - nearest.x);
-      // Perpendicular juke away from threat
-      const juke_ang = ang_away + ((s.id & 1) ? 1.15 : -1.15);
-      const pos = clamp_arena(s.x + Math.cos(juke_ang) * s.speed * 0.9, s.y + Math.sin(juke_ang) * s.speed * 0.9);
+      let juke_ang = ang_away + ((s.id & 1) ? 1.15 : -1.15);
+      let pos = clamp_arena(s.x + Math.cos(juke_ang) * s.speed * 0.9, s.y + Math.sin(juke_ang) * s.speed * 0.9);
+      // If an enemy EMP is close, pick the juke direction that keeps > 110 px separation from already-placed allies
+      if (emp_danger && placed.length > 0) {
+        let best_pos = pos;
+        let best_sep = -1;
+        for (let k = 0; k < 8; k += 1) {
+          const ang = ang_away + (k / 8) * Math.PI * 2;
+          const cand = clamp_arena(s.x + Math.cos(ang) * s.speed * 0.95, s.y + Math.sin(ang) * s.speed * 0.95);
+          let min_ally = 1e9;
+          for (const p of placed) {
+            const d = Math.hypot(cand.x - p.x, cand.y - p.y);
+            if (d < min_ally) min_ally = d;
+          }
+          const score = Math.min(min_ally, 130) + (min_ally > 110 ? 40 : 0);
+          if (score > best_sep) { best_sep = score; best_pos = cand; }
+        }
+        pos = best_pos;
+      }
+      placed.push(pos);
       let wep = pick_offensive_weapon(s);
       if ((s.arma1 === WEAPONS.SHIELD || s.arma2 === WEAPONS.SHIELD) && (s.hp < s.max_hp * 0.72 || min_d < 210)) {
         wep = WEAPONS.SHIELD;
