@@ -2,6 +2,7 @@ import argparse
 import csv
 import math
 import os
+import random
 import time
 import numpy as np
 import torch
@@ -69,6 +70,8 @@ class ReplayBufferV6:
 
     def add_batch(self, obs, my_acts, opp_acts, pi_search, v_target, q_target):
         n = obs.shape[0]
+        if n == 0:
+            return
         idx = (np.arange(n) + self.ptr) % self.capacity
         self.obs[idx] = obs
         self.my_acts[idx] = my_acts
@@ -91,6 +94,45 @@ class ReplayBufferV6:
         )
 
 
+@torch.no_grad()
+def eval_vs_bot(
+    model: ThorvariumV6Net,
+    device: torch.device,
+    use_amp: bool,
+    amp_dtype,
+    opp_mode: int = 2,
+    num_games: int = 32,
+    threads: int = 4,
+    seed: int = 99991,
+) -> float:
+    """Avaliação rápida (greedy pure) contra bots fixos do C++ (`opp_mode=2` dificil, `3` meta_m5_mix)."""
+    model.eval()
+    eval_env = NativeVecThorvariumEnv(num_envs=num_games, threads=threads)
+    try:
+        obs = eval_env.reset(opp_mode=opp_mode, base_seed=seed)
+        finished = np.zeros(num_games, dtype=bool)
+        scores = np.full(num_games, 0.5, dtype=np.float32)
+        for step in range(36):
+            obs_t = torch.from_numpy(obs).to(device)
+            with torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
+                acts_t, _, _, _ = model.sample_k_actions(obs_t, k_samples=1, temp=0.0)
+            acts_np = acts_t[:, 0].cpu().numpy().astype(np.int32)
+            obs, _, done, win = eval_env.step(acts_np, opp_mode=opp_mode, next_seed=seed + (step + 1) * 97)
+            newly_done = (done > 0) & (~finished)
+            if newly_done.any():
+                scores[newly_done] = np.where(win[newly_done] > 0, 1.0, np.where(win[newly_done] < 0, 0.0, 0.5))
+                finished |= newly_done
+            if finished.all():
+                break
+        return float(scores.mean())
+    finally:
+        eval_env.close()
+
+
+def _cpu_state_dict(model: nn.Module):
+    return {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+
+
 def train_alphazero_v6(
     preset: str = "small",
     minutes: float = 60.0,
@@ -106,6 +148,9 @@ def train_alphazero_v6(
     lr: float = 3e-4,
     lr_min: float = 5e-5,
     gamma: float = 0.96,
+    mc_weight: float = 0.55,
+    league_every: int = 40,
+    eval_every: int = 20,
     out_ckpt: str = "models/alphazero_v6.pt",
     metrics_csv: str = "gpu_pack/v6_metrics.csv",
     resume: bool = False,
@@ -114,19 +159,18 @@ def train_alphazero_v6(
 ):
     """
     Loop AlphaZero / Student-of-Games v6 (GPU-Batched Sampled Nash Search no Self-Play):
-      1. Para cada um dos N ambientes em paralelo, a rede amostra K ações próprias e M ações oponentes.
+      1. Para cada um dos N ambientes em paralelo, a rede amostra K ações próprias e M ações oponentes
+         (75% self-play atual + 25% oponente de snapshot histórico da Liga para evitar ciclos RPS).
       2. C++ OpenMP (`vec_eval_pairs`) simula TODOS os N * K * M pares simultâneos sem mutar os ambientes.
       3. GPU avalia todos os N * K * M estados futuros em 1 único batch (`HL-Gauss` V_next).
       4. GPU resolve os N jogos soma-zero K x M via `batched_cfr_plus` -> obtém (pi_search, v_search, Q_mat).
-      5. Ambientes avançam amostrando da estratégia de equilíbrio (pi_search_my, pi_search_opp).
-      6. Rede treina em mini-batches do Replay Buffer com:
-           - Policy Improvement Loss: -sum_k pi_search[k] * log_prob(a_k) (ou KL/CE ponderada)
-           - Distributional Value Loss: HL-Gauss(val_logits, v_target)
-           - Bilinear Critic Loss: SmoothL1(Q_pred(s, a_my, a_opp), Q_target)
-      Suporta `--resume` completo (ideal para Kaggle 12h, Modal $30/mês ou RTX local).
+      5. Trajetórias por episódio aguardam o desfecho real z em {-1, 0, +1} e gravam alvo híbrido
+         AlphaZero/KataGo: v_target = mc_weight * z + (1 - mc_weight) * v_search (sem drift de TD puro!).
+      6. Avaliação periódica contra `dificil` e `meta_m5_mix` + checkpoints atômicos com `--resume`.
     """
     torch.manual_seed(seed)
     np.random.seed(seed)
+    rng_py = random.Random(seed)
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     use_amp = device.type == "cuda"
     amp_dtype = torch.bfloat16 if (use_amp and torch.cuda.is_bf16_supported()) else torch.float16
@@ -134,6 +178,9 @@ def train_alphazero_v6(
         torch.set_num_threads(min(8, os.cpu_count() or 4))
 
     model = ThorvariumV6Net.from_preset(preset).to(device)
+    opp_league_model = ThorvariumV6Net.from_preset(preset).to(device)
+    opp_league_model.load_state_dict(model.state_dict())
+    opp_league_model.eval()
     n_params = sum(p.numel() for p in model.parameters())
     opt = torch.optim.AdamW(model.parameters(), lr=lr, weight_decay=1e-4)
     scaler = torch.amp.GradScaler("cuda", enabled=(use_amp and amp_dtype == torch.float16))
@@ -141,6 +188,8 @@ def train_alphazero_v6(
     start_iter = 0
     total_env_steps = 0
     total_search_evals = 0
+    league_pool = []
+    MAX_LEAGUE_POOL = 8
 
     if resume and os.path.exists(out_ckpt):
         ckpt = torch.load(out_ckpt, map_location=device, weights_only=False)
@@ -150,11 +199,23 @@ def train_alphazero_v6(
         start_iter = int(ckpt.get("iter", 0))
         total_env_steps = int(ckpt.get("total_env_steps", 0))
         total_search_evals = int(ckpt.get("total_search_evals", 0))
-        print(f"[RESUME v6] iter={start_iter} env_steps={total_env_steps:,} search_evals={total_search_evals:,}")
+        league_pool = ckpt.get("league_pool", [])
+        if league_pool:
+            opp_league_model.load_state_dict(league_pool[-1])
+        else:
+            opp_league_model.load_state_dict(model.state_dict())
+        opp_league_model.eval()
+        print(
+            f"[RESUME v6] iter={start_iter} env_steps={total_env_steps:,} "
+            f"search_evals={total_search_evals:,} league={len(league_pool)}"
+        )
 
     env = NativeVecThorvariumEnv(num_envs=num_envs, threads=threads)
     obs = env.reset(opp_mode=3, base_seed=seed + start_iter * 1009)
     buf = ReplayBufferV6(capacity=buffer_size, k_samples=k_samples, m_samples=m_samples)
+    # Buffers por episódio para combinar resultado real z (Monte Carlo) com v_search (Nash)
+    ep_trajs = [[] for _ in range(num_envs)]
+    n_league_envs = max(0, num_envs // 4)
 
     os.makedirs(os.path.dirname(out_ckpt) or ".", exist_ok=True)
     os.makedirs(os.path.dirname(metrics_csv) or ".", exist_ok=True)
@@ -162,19 +223,25 @@ def train_alphazero_v6(
     csv_f = open(metrics_csv, "a", newline="", encoding="utf-8")
     csv_w = csv.writer(csv_f)
     if write_hdr:
-        csv_w.writerow(["iter", "elapsed_s", "env_steps", "search_evals", "loss_pi", "loss_v", "loss_q", "mean_eq_v", "lr"])
+        csv_w.writerow([
+            "iter", "elapsed_s", "env_steps", "search_evals",
+            "loss_pi", "loss_v", "loss_q", "mean_eq_v", "wr_dificil", "wr_meta", "lr",
+        ])
 
     print(
-        f"[AlphaZero v6] device={device} preset={preset} ({n_params/1e6:.2f}M params) "
-        f"envs={num_envs} KxM={k_samples}x{m_samples} minutes={minutes}"
+        f"[AlphaZero v6] device={device} amp={amp_dtype if use_amp else 'fp32'} preset={preset} "
+        f"({n_params/1e6:.2f}M params) envs={num_envs} (league={n_league_envs}) KxM={k_samples}x{m_samples} minutes={minutes}"
     )
 
     t0 = time.time()
     last_save = t0
     deadline = t0 + minutes * 60.0
     next_seed = seed * 1000 + start_iter * 997
+    last_wr_dif = -1.0
+    last_wr_meta = -1.0
 
     def save_checkpoint(cur_iter: int):
+        tmp_path = out_ckpt + ".tmp"
         torch.save(
             {
                 "preset": preset,
@@ -183,19 +250,63 @@ def train_alphazero_v6(
                 "n_layers": model.n_layers,
                 "value_bins": model.value_bins,
                 "q_dim": model.q_dim,
-                "state_dict": {k: v.detach().cpu() for k, v in model.state_dict().items()},
+                "state_dict": _cpu_state_dict(model),
                 "opt_state": opt.state_dict(),
+                "league_pool": league_pool[-MAX_LEAGUE_POOL:],
                 "iter": cur_iter,
                 "total_env_steps": total_env_steps,
                 "total_search_evals": total_search_evals,
             },
-            out_ckpt,
+            tmp_path,
         )
+        os.replace(tmp_path, out_ckpt)
+
+    def flush_episode(env_idx: int, z_outcome: float):
+        traj = ep_trajs[env_idx]
+        if not traj:
+            return
+        L = len(traj)
+        o_own = np.empty((L, 12, 20), dtype=np.float32)
+        o_opp = np.empty((L, 12, 20), dtype=np.float32)
+        a_own = np.empty((L, k_samples, 3, 4), dtype=np.int32)
+        a_opp = np.empty((L, m_samples, 3, 4), dtype=np.int32)
+        pi_own = np.empty((L, k_samples), dtype=np.float32)
+        pi_opp = np.empty((L, m_samples), dtype=np.float32)
+        v_own = np.empty((L,), dtype=np.float32)
+        q_own = np.empty((L, k_samples, m_samples), dtype=np.float32)
+        q_opp = np.empty((L, m_samples, k_samples), dtype=np.float32)
+
+        for idx_t, item in enumerate(traj):
+            disc_z = z_outcome * (gamma ** (L - 1 - idx_t))
+            v_hyb = float(np.clip(mc_weight * disc_z + (1.0 - mc_weight) * item[6], -1.0, 1.0))
+            o_own[idx_t] = item[0]
+            o_opp[idx_t] = item[1]
+            a_own[idx_t] = item[2]
+            a_opp[idx_t] = item[3]
+            pi_own[idx_t] = item[4]
+            pi_opp[idx_t] = item[5]
+            v_own[idx_t] = v_hyb
+            q_own[idx_t] = item[7]
+            q_opp[idx_t] = -item[7].T
+
+        buf.add_batch(o_own, a_own, a_opp, pi_own, v_own, q_own)
+        # Simetria 2x grátis para envs de self-play puro (e também válida sob busca Nash para todos)
+        buf.add_batch(o_opp, a_opp, a_own, pi_opp, -v_own, q_opp)
+        traj.clear()
 
     try:
         for it in range(start_iter + 1, start_iter + max_iters + 1):
             if time.time() >= deadline:
                 break
+
+            # Atualiza snapshot histórico da Liga periodicamente
+            if it % league_every == 0:
+                league_pool.append(_cpu_state_dict(model))
+                if len(league_pool) > MAX_LEAGUE_POOL:
+                    league_pool.pop(0)
+            if league_pool and n_league_envs > 0:
+                opp_league_model.load_state_dict(rng_py.choice(league_pool))
+                opp_league_model.eval()
 
             # 1. Self-Play com Busca de Equilíbrio Sampled Nash em lote na GPU!
             model.eval()
@@ -207,17 +318,20 @@ def train_alphazero_v6(
 
                 with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
                     my_acts_t, _, _, _ = model.sample_k_actions(obs_t, k_samples=k_samples, temp=1.0)
-                    opp_acts_t, _, _, _ = model.sample_k_actions(opp_obs_t, k_samples=m_samples, temp=1.0)
+                    if league_pool and n_league_envs > 0:
+                        opp_a_l, _, _, _ = opp_league_model.sample_k_actions(opp_obs_t[:n_league_envs], k_samples=m_samples, temp=1.0)
+                        opp_a_s, _, _, _ = model.sample_k_actions(opp_obs_t[n_league_envs:], k_samples=m_samples, temp=1.0)
+                        opp_acts_t = torch.cat([opp_a_l, opp_a_s], dim=0)
+                    else:
+                        opp_acts_t, _, _, _ = model.sample_k_actions(opp_obs_t, k_samples=m_samples, temp=1.0)
 
                 my_acts_np = my_acts_t.cpu().numpy().astype(np.int32)
                 opp_acts_np = opp_acts_t.cpu().numpy().astype(np.int32)
 
-                # Simula TODOS os N * K * M pares simultâneos em C++ OpenMP sem mutar o env vivo!
                 obs_own_next, obs_opp_next, rew_km, done_km = env.eval_pairs(my_acts_np, opp_acts_np)
                 NKM = num_envs * k_samples * m_samples
                 total_search_evals += NKM
 
-                # Avalia todos os N * K * M estados futuros em 1 batch GPU (simétrico: 0.5*(V_own - V_opp))
                 with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
                     o1 = torch.from_numpy(obs_own_next.reshape(NKM, 12, 20)).to(device)
                     o2 = torch.from_numpy(obs_opp_next.reshape(NKM, 12, 20)).to(device)
@@ -229,43 +343,54 @@ def train_alphazero_v6(
                 done_t = torch.from_numpy(done_km).to(device).float()
                 q_mat = (rew_t + gamma * (1.0 - done_t) * v_next).clamp(-1.0, 1.0)
 
-                # Resolve N equilíbrios de Nash K x M em paralelo na GPU via CFR+!
                 row_strat, col_strat, eq_val = batched_cfr_plus(q_mat, iters=35)
                 iter_eq_vals.append(float(eq_val.mean().item()))
 
-                # Armazena alvos da busca no Replay Buffer (para os dois jogadores: perspectiva simétrica!)
-                buf.add_batch(
-                    obs=obs,
-                    my_acts=my_acts_np,
-                    opp_acts=opp_acts_np,
-                    pi_search=row_strat.cpu().numpy(),
-                    v_target=eq_val.cpu().numpy(),
-                    q_target=q_mat.cpu().numpy(),
-                )
-                # Simetria grátis (2x dados): também adiciona a perspectiva do oponente!
-                buf.add_batch(
-                    obs=opp_obs,
-                    my_acts=opp_acts_np,
-                    opp_acts=my_acts_np,
-                    pi_search=col_strat.cpu().numpy(),
-                    v_target=(-eq_val).cpu().numpy(),
-                    q_target=(-q_mat.transpose(1, 2)).cpu().numpy(),
-                )
+                row_np = row_strat.cpu().numpy()
+                col_np = col_strat.cpu().numpy()
+                eq_np = eq_val.cpu().numpy()
+                q_np = q_mat.cpu().numpy()
 
-                # Avança os ambientes amostrando da estratégia de equilíbrio encontrada pela busca!
+                for e_i in range(num_envs):
+                    ep_trajs[e_i].append((
+                        obs[e_i].copy(),
+                        opp_obs[e_i].copy(),
+                        my_acts_np[e_i],
+                        opp_acts_np[e_i],
+                        row_np[e_i],
+                        col_np[e_i],
+                        float(eq_np[e_i]),
+                        q_np[e_i],
+                    ))
+
                 chosen_my_idx = torch.multinomial(row_strat.clamp(min=1e-6), 1).squeeze(-1).cpu().numpy()
                 chosen_opp_idx = torch.multinomial(col_strat.clamp(min=1e-6), 1).squeeze(-1).cpu().numpy()
                 step_my = my_acts_np[np.arange(num_envs), chosen_my_idx]
                 step_opp = opp_acts_np[np.arange(num_envs), chosen_opp_idx]
 
                 next_seed += num_envs
-                obs, _, _, _ = env.step_selfplay(step_my, step_opp, next_seed=next_seed)
+                obs, step_rew, step_done, step_win = env.step_selfplay(step_my, step_opp, next_seed=next_seed)
                 total_env_steps += num_envs
 
-            # 2. Atualização da Rede (Policy Improvement + HL-Gauss Value + Bilinear Q Critic)
+                for e_i in range(num_envs):
+                    if step_done[e_i] > 0:
+                        if step_win[e_i] > 0:
+                            z_out = 1.0
+                        elif step_win[e_i] < 0:
+                            z_out = -1.0
+                        else:
+                            z_out = float(np.clip(step_rew[e_i], -0.45, 0.45))
+                        flush_episode(e_i, z_out)
+
+            # Se o buffer ainda estiver abaixo de batch_size (ex.: smoke test curto), descarrega trajetórias parciais com eq_val
+            if buf.size < batch_size:
+                for e_i in range(num_envs):
+                    if ep_trajs[e_i]:
+                        flush_episode(e_i, ep_trajs[e_i][-1][6])
             if buf.size < batch_size:
                 continue
 
+            # 2. Atualização da Rede (Policy Improvement + HL-Gauss Value + Bilinear Q Critic)
             model.train()
             prog = min(1.0, (time.time() - t0) / max(60.0, minutes * 60.0))
             cur_lr = lr_min + 0.5 * (lr - lr_min) * (1.0 + math.cos(math.pi * prog))
@@ -281,14 +406,10 @@ def train_alphazero_v6(
                 with torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
                     h, pooled, val_logits, _ = model.encode(b_obs)
                     logp_k, ent_k = model.log_prob_actions(b_obs, b_my, h=h)
-                    # Policy improvement: maximiza E_{a ~ pi_search}[log pi_net(a)] + leve bônus de entropia
                     loss_pi = -(b_pi * logp_k).sum(dim=-1).mean() - 0.008 * ent_k.mean()
-                    # HL-Gauss Distributional Value Loss (ICML 2024)
                     loss_v = model.hl_gauss(val_logits, b_v)
-                    # Bilinear Q(s, a_my, a_opp) Critic Loss
                     q_pred = model.predict_q_matrix(pooled, b_my, b_opp)
                     loss_q = F.smooth_l1_loss(q_pred, b_q)
-
                     loss = loss_pi + 1.5 * loss_v + 1.0 * loss_q
 
                 scaler.scale(loss).backward()
@@ -307,19 +428,28 @@ def train_alphazero_v6(
             elapsed = time.time() - t0
             mean_eq_v = float(np.mean(iter_eq_vals)) if iter_eq_vals else 0.0
 
-            csv_w.writerow([it, f"{elapsed:.1f}", total_env_steps, total_search_evals, f"{l_pi_acc:.4f}", f"{l_v_acc:.4f}", f"{l_q_acc:.4f}", f"{mean_eq_v:.4f}", f"{cur_lr:.6f}"])
+            if eval_every > 0 and (it % eval_every == 0 or it == start_iter + 1):
+                last_wr_dif = eval_vs_bot(model, device, use_amp, amp_dtype, opp_mode=2, num_games=32, threads=min(4, threads), seed=seed + it * 13)
+                last_wr_meta = eval_vs_bot(model, device, use_amp, amp_dtype, opp_mode=3, num_games=32, threads=min(4, threads), seed=seed + it * 17)
+
+            csv_w.writerow([
+                it, f"{elapsed:.1f}", total_env_steps, total_search_evals,
+                f"{l_pi_acc:.4f}", f"{l_v_acc:.4f}", f"{l_q_acc:.4f}", f"{mean_eq_v:.4f}",
+                f"{last_wr_dif:.3f}", f"{last_wr_meta:.3f}", f"{cur_lr:.6f}",
+            ])
             csv_f.flush()
 
             if it % 5 == 0 or it == start_iter + 1:
+                wr_str = f" wr(dif={last_wr_dif*100:.0f}%,meta={last_wr_meta*100:.0f}%)" if last_wr_dif >= 0 else ""
                 print(
-                    f"[v6 it={it:4d} | {elapsed/60:5.1f}m] steps={total_env_steps:,} search_evals={total_search_evals:,} "
-                    f"L_pi={l_pi_acc:.3f} L_hlv={l_v_acc:.3f} L_q={l_q_acc:.4f} eqV={mean_eq_v:+.3f}"
+                    f"[v6 it={it:4d} | {elapsed/60:5.1f}m] steps={total_env_steps:,} search={total_search_evals:,} "
+                    f"L_pi={l_pi_acc:.3f} L_hlv={l_v_acc:.3f} L_q={l_q_acc:.4f} eqV={mean_eq_v:+.3f}{wr_str}"
                 )
 
             if (time.time() - last_save) >= save_every_min * 60.0:
                 save_checkpoint(it)
                 last_save = time.time()
-                print(f"[CHECKPOINT] Salvo em {out_ckpt} (iter={it})")
+                print(f"[CHECKPOINT] Salvo atomicamente em {out_ckpt} (iter={it}, league={len(league_pool)})")
 
         save_checkpoint(it if "it" in locals() else start_iter)
         print(f"[DONE] Checkpoint final salvo em {out_ckpt}")
@@ -329,7 +459,7 @@ def train_alphazero_v6(
 
 
 def main():
-    p = argparse.ArgumentParser(description="AlphaZero v6 GPU Trainer (Sampled Nash Search + HL-Gauss + Bilinear Q)")
+    p = argparse.ArgumentParser(description="AlphaZero v6 GPU Trainer (Sampled Nash Search + HL-Gauss + Bilinear Q + League)")
     p.add_argument("--preset", choices=["small", "medium", "large"], default="small")
     p.add_argument("--minutes", type=float, default=60.0)
     p.add_argument("--max-iters", type=int, default=100000)
@@ -341,6 +471,8 @@ def main():
     p.add_argument("--train-steps", type=int, default=8)
     p.add_argument("--batch-size", type=int, default=256)
     p.add_argument("--lr", type=float, default=3e-4)
+    p.add_argument("--mc-weight", type=float, default=0.55)
+    p.add_argument("--eval-every", type=int, default=20)
     p.add_argument("--out", type=str, default="models/alphazero_v6.pt")
     p.add_argument("--metrics", type=str, default="gpu_pack/v6_metrics.csv")
     p.add_argument("--resume", action="store_true")
@@ -359,6 +491,8 @@ def main():
         train_steps_per_iter=args.train_steps,
         batch_size=args.batch_size,
         lr=args.lr,
+        mc_weight=args.mc_weight,
+        eval_every=args.eval_every,
         out_ckpt=args.out,
         metrics_csv=args.metrics,
         resume=args.resume,

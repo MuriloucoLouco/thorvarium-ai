@@ -219,8 +219,9 @@ class ThorvariumV6Net(nn.Module):
 
         all_acts = []
         all_logp = []
+        temp_ladder = (0.0, 0.70, 1.05, 1.40, 1.75)
         for s_idx in range(k_samples):
-            t_eff = 0.0 if s_idx == 0 else (temp * (0.75 if s_idx == 1 else 1.0))
+            t_eff = temp * temp_ladder[min(s_idx, len(temp_ladder) - 1)] if s_idx > 0 else 0.0
             ctx = torch.zeros_like(h[:, 0, :])
             acts_k = []
             lp_k_tot = torch.zeros(B, device=obs.device, dtype=torch.float32)
