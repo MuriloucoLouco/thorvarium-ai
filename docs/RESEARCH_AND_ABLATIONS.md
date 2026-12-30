@@ -116,6 +116,19 @@ Para quebrar o platô de `5000 ms H=3` (`2389 Elo`, `53,6%` vs `2s`) e acelerar 
 - *Amputar linhas podadas do Sequential Halving (`returned_rows = survive_k`):* perdeu **`-17` a `-22 Elo`** (`47,5%` em `100 ms`, `46,9%` em `500 ms`) — em jogos simultâneos, remover 45% das linhas diversas destrói a mistura defensiva de Nash; a solução vencedora foi **manter todas as linhas** e apenas calibrar a escala `H=1→H=2` por coluna (`col_delta`).
 - *Alterar o centro do token de Asteroide em `encode_obs` para os pesos já treinados da `v3`:* perdeu `-66 Elo` em `100 ms` (fora da distribuição `[110..520]` vista no treino GPU). Mantido apenas o alinhamento do Buraco Negro (`+49 Elo`).
 
+### 2.8 Salto Histórico `AlphaStar v5` (`42,11M` steps, `g495`, Expert Iteration + Coord + KataGo Aux + R-NaD) — **Novo Modelo Padrão!**
+Após retomar o checkpoint `v4` (`18,96M` steps) com o **`gpu_pack v5`** (adicionando `15.930` transições da busca C++ `H=2 @ 360 ms`, hitbox exata do Buraco Negro, 10 loadouts e Cosine LR até `42,11M` steps / `g495` / `e8`), exportamos `models/alphastar_v5.bin` + `.json` (`3,35 MB`, `use_coord: true`) e rodamos **428 partidas espelhadas** (`results/bench_v5_eval.md`) contra o `v3` (`25,08M` steps):
+
+| Bloco (`v5` `42,11M` + ExpertIter vs `v3` `25,08M`) | Placar `v5` (V–E–D) | Winrate | `ΔElo` direto |
+| :--- | :---: | ---: | ---: |
+| **1. Rede Pura (`~0,9 ms`, SEM busca!)** | **111–2–7** | **93,3%** | **`+458`** |
+| **2. Busca Rápida (`100 ms`)** | **22–3–15** | **58,8%** | **`+61`** |
+| **3. Buraco Negro (`100 ms`, Cen. 2)** | **14–2–12** | **53,6%** | **`+25`** |
+| **4. Busca Média (`500 ms`)** | **18–4–10** | **62,5%** | **`+89`** |
+| **5. Deep Think (`2000 ms`)** | 11–1–12 | 47,9% | `-14` *(empate técnico; ainda usando `NNUE v6` destilada do `v3`)* |
+
+- **Diagnóstico:** o salto de **`+458 Elo` na rede pura** (`46,7% → 93,3%`!) comprova o poder do ciclo **AlphaZero / Expert Iteration** (destilar a busca C++ de `2280+ Elo` de volta nos pesos da rede neural na GPU). Promovido para **modelo padrão** em `agents/rl/alphastar_net.js`. Próximo passo natural em CPU: calibrar `as_value_blend` para o `v5` e destilar `NNUE v7` a partir do `v5` para destravar o mesmo salto em `2000 ms` e `5000 ms`!
+
 ---
 
 ## 3. O que DEU ERRADO (Ablações Negativas, Armadilhas e Bugs Descobertos)

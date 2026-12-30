@@ -5,15 +5,18 @@ const path = require('node:path');
 const { ARENA, WEAPONS, clamp, flash_rotation_deg } = require('../../engine/js/index.js');
 const { get_asteroid_hit_aabb, get_black_hole_hit_aabb } = require('../../engine/js/geometry.js');
 
+const ALPHASTAR_V5_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'alphastar_v5.json');
 const ALPHASTAR_V4_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'alphastar_v4.json');
 const ALPHASTAR_V3_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'alphastar_v3.json');
 const ALPHASTAR_V1_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'alphastar_v1.json');
-// v3 permanece como padrão até que v4 (18.96M steps) supere v3 em A/B após mais steps de treino
-const DEFAULT_ALPHASTAR_JSON_PATH = fs.existsSync(ALPHASTAR_V3_JSON_PATH)
-  ? ALPHASTAR_V3_JSON_PATH
-  : fs.existsSync(ALPHASTAR_V4_JSON_PATH)
-    ? ALPHASTAR_V4_JSON_PATH
-    : ALPHASTAR_V1_JSON_PATH;
+// v5 (42,11M steps + Expert Iteration + Coord + KataGo Aux + R-NaD): +458 Elo pura, +61 @ 100ms, +89 @ 500ms sobre v3!
+const DEFAULT_ALPHASTAR_JSON_PATH = fs.existsSync(ALPHASTAR_V5_JSON_PATH)
+  ? ALPHASTAR_V5_JSON_PATH
+  : fs.existsSync(ALPHASTAR_V3_JSON_PATH)
+    ? ALPHASTAR_V3_JSON_PATH
+    : fs.existsSync(ALPHASTAR_V4_JSON_PATH)
+      ? ALPHASTAR_V4_JSON_PATH
+      : ALPHASTAR_V1_JSON_PATH;
 
 const SQRT_2_INV = 1.0 / Math.sqrt(2.0);
 function erf_approx(x) {

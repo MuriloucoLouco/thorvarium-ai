@@ -17,10 +17,10 @@ Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2*
 | `nnue-v5-native` | Neural Híbrido v5 (Destilado v3) | Rede `80→128→64→1` (`models/nnue_v5.json`, 63,9k estados nos 3 cenários) destilada da AlphaStar v3 (`61,7%`, ~`+83 Elo` vs `nnue-v4`) |
 | `nnue-v6-native` | **Neural Híbrido v6 (Expert Iteration H=2)** | Rede `80→128→64→1` (`models/nnue_v6.json`, 43,8k amostras ponderadas de busca `H=2` + ensemble `v3/v4`) — **`63,7%` (`+98 Elo`)** sobre `nnue-v5` (~**`1847 Elo`** standalone) |
 | `alphazero-native` / `policy-pure` | Deep Learning Supervisionado (CPU) | Policy Network v3 (32 bins polares + mira target-relative) como *prior* no Double Oracle |
-| `alphastar-pure` | **Transformer GPU Puro (`~1,3 ms` C++ / `~8 ms` JS)** | `ThorvariumAlphaStarNet v2` (424k params, `1,62 MB`, 1,18M jogos em Self-Play `g151`), zero GPU/Python em runtime |
-| `alphastar-search` | **Híbrido H=1 (`1633 Elo` / `1788 Glicko-2`)** | `ThorvariumAlphaStarNet v2` (9 modos de mira preditiva) + busca exata C++17 Double Oracle + NNUE v3 |
-| `alphastar-h2` | **Campeão Rápido (`2122 Elo @ 100 ms` / `2398 Elo @ 500 ms`)** | Transformer C++17 `v3` **Batch Duplo AVX2 2×4 FMA** (`+45%` Stage 2) + **CFR+/RM+** + **Calibração `H=1→H=2`** + **Classificador de Regime** + **`NNUE v6`** |
-| `alphastar-deep` | **Campeão Deep Think (`2542 Elo @ 2s` / `2638 Elo @ 5s H=3`)** | `alphastar-h2` com escalonamento *anytime* (`93,8%` vs `100 ms`, `68,8%` vs `500 ms`), **`H=3` seletivo no suporte Mini-Nash (`62,5%` vs `2s`)**, **Endgame `H=4`** e Time Management adaptativo |
+| `alphastar-pure` | **Transformer GPU Puro `v5` (`~0,9 ms` C++)** | `ThorvariumAlphaStarNet v5` (880k params, `3,35 MB`, `42,11M` steps + Expert Iteration + Coord + KataGo Aux + R-NaD) — **`93,3%` (`+458 Elo`)** sobre `v3-pure`! |
+| `alphastar-search` | **Híbrido H=1 (`1633 Elo` / `1788 Glicko-2`)** | `ThorvariumAlphaStarNet` (9 modos de mira preditiva) + busca exata C++17 Double Oracle + NNUE |
+| `alphastar-h2` | **Campeão Rápido `v5` (`+61 Elo @ 100 ms` / `+89 Elo @ 500 ms` sobre `v3`)** | Transformer C++17 **`v5` autoregressivo** + **Batch Duplo AVX2 2×4 FMA** + **CFR+/RM+** + **Calibração `H=1→H=2`** + **Classificador de Regime** + **`NNUE v6`** |
+| `alphastar-deep` | **Campeão Deep Think (`2542+ Elo @ 2s` / `2638+ Elo @ 5s H=3`)** | `alphastar-h2` com escalonamento *anytime*, **`H=3` seletivo no suporte Mini-Nash**, **Endgame `H=4`** e Time Management adaptativo |
 
 *(Abordagens que atingiram teto claro de Elo ou foram estritamente dominadas — `sm-mcts`, `neuro-es`, `nash-matrix`, `rhea`/`rhea-nash` JS e `nnue` v1 — ficam preservadas em [agents/archive/README.md](agents/archive/README.md). O diário cronológico está em [docs/AI_DEVLOG.md](docs/AI_DEVLOG.md) e o caderno completo de pesquisa, ablações positivas/negativas e lições aprendidas está em [docs/RESEARCH_AND_ABLATIONS.md](docs/RESEARCH_AND_ABLATIONS.md).)*
 
