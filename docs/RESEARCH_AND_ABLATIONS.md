@@ -136,7 +136,26 @@ Após retomar o checkpoint `v4` (`18,96M` steps) com o **`gpu_pack v5`** (adicio
   - `v5-5000ms-H3` vs `v5-2000ms`: **`16–3–9` (`62,5%`, `+89 Elo`)** | vs `v5-500ms`: **`12–2–2` (`81,3%`, `+255 Elo`)**
   - `v5-2000ms` vs `v5-500ms`: **`24–3–5` (`79,7%`, `+237 Elo`)** | vs `v5-100ms`: **`21–0–3` (`87,5%`, `+338 Elo`)**
   - `v5-100ms` vs `v3-100ms`: **`17–3–12` (`57,8%`, `+55 Elo`)** | `v5-pure (0,9 ms)` vs `nnue-v6-100ms`: **`25–2–5` (`81,3%`, `+255 Elo`)**!
-  - *(Nota de âncora: nessa rodada `legacy-dificil` empatou 3 jogos em vez de 1, deslocando `hardcore` de `1485` para `1390` na escala bruta; mantendo a escala comparável de `hardcore = 1485`, `v5-5000ms-H3` fecha na faixa de `~2520–2690+ Elo` com `62,5%` reprodutível sobre `2s` e `79,7%` de `2s` sobre `500ms`.)*
+
+### 2.9 Ranking Unificado Global (`1.092` partidas conectadas — `v3` + `v5`, âncora `legacy-dificil = 1000`)
+Consolidando todas as partidas conectadas de `bench_accurate_v6_avx2.matches.json` + `bench_accurate_v5_nn7.matches.json` + `bench_v5_eval.matches.json` no mesmo solver Bradley-Terry MLE + Glicko-2 (margens `±66` a `±100` Elo):
+
+| # | Agente | Elo | Glicko-2 (±2RD) | V–E–D | Winrate | ms/turno |
+| :-: | :--- | ---: | ---: | :---: | ---: | ---: |
+| 1 | **`v3-5000ms-H3`** | **2594** | 2667 ± 160 | 29–4–11 | 70,5% | 4389,1 ms |
+| 2 | **`v5-5000ms-H3`** | **2574** | 2642 ± 160 | 28–5–11 | 69,3% | 4424,9 ms |
+| 3 | **`v3-2000ms`** | **2504** | 2549 ± 98 | 75–9–40 | 64,1% | 1795,1 ms |
+| 4 | **`v5-2000ms`** | **2496** | 2540 ± 98 | 75–8–41 | 63,7% | 1788,7 ms |
+| 5 | **`v3-500ms`** | **2338** | 2338 ± 88 | 69–20–67 | 50,6% | 481,5 ms |
+| 6 | **`v5-500ms`** | **2321** | 2310 ± 86 | 64–18–74 | 46,8% | 482,5 ms |
+| 7 | **`v5-100ms`** | **2170** | 2171 ± 74 | 108–19–101 | 51,5% | 100,3 ms |
+| 8 | **`v3-100ms`** | **2128** | 2127 ± 66 | 137–24–131 | 51,0% | 99,6 ms |
+| 9 | **`v5-pure`** *(sem busca!)* | **2040** | 2144 ± 80 | 178–9–41 | 80,0% | 0,9 ms |
+| 10 | `nnue-v6-100ms` | **1762** | 1742 ± 90 | 80–14–94 | 46,3% | 86,0 ms |
+| 11 | `nnue-v5-100ms` | **1762** | 1702 ± 120 | 27–7–62 | 31,8% | 85,0 ms |
+| 12 | `v3-pure` *(sem busca)* | **1727** | 1664 ± 78 | 77–8–155 | 33,8% | 0,9 ms |
+| 13 | `hardcore` | **1507** | 1450 ± 100 | 65–11–92 | 42,0% | 8,7 ms |
+| 14 | `legacy-dificil` | **1000** | 787 ± 176 | 0–4–92 | 2,1% | 0,3 ms |
 
 ---
 
@@ -205,4 +224,10 @@ Para testar se a IA realmente generaliza para loadouts arbitrários escolhidos p
 Preparamos e validamos integralmente o pacote **`gpu_pack v5`** (testado em `--resume` real sobre `alphastar_v4.pt`, `preflight 5/5` aprovado):
 1. **Buffer Expert Iteration gerado em CPU (`gpu_pack/expert_search_buffer.npz`, `1,25 MB`):** `15.930` transições coletadas de `800` partidas reais da busca `alphastar-h2 @ 360 ms` (`~2280+ Elo`), com inversão exata para `(move_bin_64, tgt_3, wep_2, aim_9)` e retorno descontado `G_t` na escala exata do PPO.
 2. **Correções de paridade em `engine/native/thorvarium_py.cpp`:** hitbox exata do Buraco Negro (`[+4, +64]` alinhada ao centro do token 11), `10` loadouts diversificados (incluindo `M1`, `Torpedo Triplo` e `Autodestruição`) e tie-breaker suave por HP em timeout (`round > 35`).
-3. **Treino estável até `50M–60M` steps (`gpu_pack/train_gpu_league.py`):** Cosine LR schedule (`--lr 2.5e-4 --lr-min 6e-5`), perda mista PPO + R-NaD + KataGo Aux + Expert Iteration (`--expert-weight 0.14` com decaimento suave) e métricas completas (`aux_hp`, `aux_opp`, `aux_len`, `exp_loss`, `lr`) no CSV.
+3. **Treino estável até `50M–60M` steps (`gpu_pack/train_gpu_league.py`):** Cosine LR schedule (`--lr 2.5e-4 --lr-min 6e-5`), perda mista PPO + R-NaD + KataGo Aux + Expert Iteration (`--expert-weight 0.14` com decaimento suave) e métricas completas (`aux_hp`, `aux_opp`, `aux_len`, `exp_loss`, `lr`) no CSV — já validado em treino real até `42,11M` steps (`AlphaStar v5`, **`2040 Elo` na rede pura**).
+
+### Próxima fronteira exploratória (Estratégias Emergentes — "Fase 2 de Desamarração")
+- Caso o objetivo futuro seja incentivar táticas verdadeiramente não-humanas/emergentes (ex.: *ramming* intencional com Escudo na *wrap collision*, *body-blocking* de torpedo, teleporte tático no Buraco Negro e combos inéditos de loadout), o caminho a partir do `v5` (~6h–12h de GPU em blocos `--resume`) é:
+  1. Zerar `--expert-weight 0.0` (deixar Self-Play + Exploiters livres da busca atual);
+  2. Reduzir o *reward shaping* de HP (4× menor, priorizando vitória/derrota para destravar sacrifícios de 2–3 turnos);
+  3. Adicionar um *residual* contínuo `(Δx, Δy, Δtx, Δty)` inicializado em zero sobre os bins do `v5` (mira/posição livres) + co-evolução do loadout pela própria rede.

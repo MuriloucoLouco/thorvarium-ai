@@ -282,6 +282,26 @@ A barreira dos **2000+ Elo** foi ultrapassada rodando **100% em CPU** em ~1,3s/t
 
 ---
 
+## Ato 14 — Batch Duplo AVX2 (`+45%` Stage 2), CFR+/RM+, `AlphaStar v5` (`+313` a `+458 Elo` pura!) e `NNUE v7`
+
+1. **Otimizações de CPU e Quebra do Platô `5000 ms H=3` (`c4ead70`):**
+   - **Batch Duplo (`forward_state_pair`) + Kernel AVX2 2×4 FMA explícito** em `engine/native/alphastar_cpp.hpp`: compacta apenas tokens ativos das duas perspectivas `(team, enemy_team)` no mesmo passe, reutilizando os `3,35 MB` de pesos na cache L2/L3 — **`+24,5%`** no forward isolado (`0,353 → 0,283 ms`) e **`+44,7%`** no Stage 2 (`204 → 142 ms` para 544 evals neurais).
+   - **CFR+ / Regret Matching+ + Calibração `H=1→H=2` por coluna (`col_delta`) em `≥ 350 ms`:** corrigiu a ilusão de horizonte do *Sequential Halving* sem amputar linhas diversas do equilíbrio misto — **`+43 Elo`** (`146V–27E–111D`, `56,2%`) em `284` partidas A/B de `500 ms`.
+   - **Alinhamento do centro da hitbox do Buraco Negro (`bh_aabb`):** corrigiu deslocamento de `34 px` em `encode_obs` → **`+23 Elo`** pura (`300g`) e **`+49 Elo`** (`57,0%`, `200g`) em busca no Cenário 2.
+   - **Expansão `H=3` seletiva no suporte ativo do Mini-Nash de Turno 2 (`rp·cp ≥ 0,12`):** cortou ~65% dos forwards `H=3` e quebrou o platô de `5s` (`53,6% → 62,5%` reprodutível sobre `2s`, elevando o topo para **`~2594 Elo`** / `2667 ± 160` Glicko-2 na régua unificada!).
+2. **Ciclo CPU→GPU *Expert Iteration* (`gpu_pack v5`) e Salto Histórico do `AlphaStar v5` (`fade650`):**
+   - Corrigimos a hitbox do Buraco Negro (`[+4, +64]`), ampliamos para `10` loadouts diversificados + tie-breaker por HP em `engine/native/thorvarium_py.cpp`, adicionamos Cosine LR e coletamos em CPU **`15.930` transições reais da busca `H=2 @ 360 ms`** (`agents/rl/collect_search_expert.js` → `gpu_pack/expert_search_buffer.npz`, `1,25 MB`).
+   - Retomando o checkpoint `v4` (`18,96M → 42,11M` steps, `selfplay_g495`, `8` exploiters, `exp_loss 3,22 → 2,08`), o **`AlphaStar v5`** (`models/alphastar_v5.bin`, `3,35 MB`, `use_coord: true`) demoliu o `v3` no confronto direto (`results/bench_v5_eval.md`, `428` partidas):
+     - **Rede Pura (`0,9 ms` sem busca!):** **`111–2–7` (`93,3%`, `+458 Elo`!)** sobre `v3-pure` e **`81,3%` (`+255 Elo`)** sobre `nnue-v6-100ms`!
+     - **Busca `100 ms`:** **`58,8%` (`+61 Elo`)** | **Buraco Negro `100 ms`:** **`53,6%` (`+25 Elo`)** | **Busca `500 ms`:** **`62,5%` (`+89 Elo`)**.
+   - Promovido para **modelo padrão** em `agents/rl/alphastar_net.js`.
+3. **Destilação `NNUE v7` a partir do `v5` (`bf59cca`):**
+   - `agents/hybrid/nnue_v7_distill.js` (`80→128→64→1`, `52.914` amostras do `v5`, `val_mse = 0,0910`, `sign_acc = 80,91%`) ganhou **`+44 Elo` em `100 ms`** (`63–9–48`) e **`+55 Elo` em `500 ms`** (`35–4–25`) dentro do `alphastar-h2 (v5)` (`+48 Elo` combinado em `184` jogos), tornando-se a NNUE padrão do Stage 1.
+4. **Ranking Unificado de Alta Precisão (`1.092` partidas conectadas, `±66–100` Glicko-2):**
+   - `legacy-dificil` (`1000`) → `hardcore` (`1507`) → `v3-pure` (`1727`) → `nnue-v6` (`1762`) → **`v5-pure` (`2040 Elo` em `0,9 ms`!)** → `v3-100ms` (`2128`) → **`v5-100ms` (`2170`)** → `500 ms` (`~2321–2338`) → `2000 ms` (`~2496–2504`) → **`5000 ms H=3` (`~2574–2594 Elo` / `~2642–2667` Glicko-2)**.
+
+---
+
 ## Roteiro Sugerido para o Vídeo no YouTube
 
 | Bloco do Vídeo | Gancho / Narrativa | Visual / Prova Real |
@@ -293,3 +313,4 @@ A barreira dos **2000+ Elo** foi ultrapassada rodando **100% em CPU** em ~1,3s/t
 | **5. Humano vs IA Ao Vivo & o Bug de 2005 (8:00–11:00)** | *"Coloquei a IA online, venci com 3× Model 5 de Granada... e descobri um bug de 2005 no SWF!"* | Replay da Batalha #10 (`S6` viva com 200 HP!) + counter `3× M5` |
 | **6. 1,18 Milhão de Jogos na GPU (11:00–14:00)** | *"45 minutos numa RTX, 151 gerações de Self-Play... e a IA finalmente me derrotou 3–0!"* | Curva `training_metrics.csv` (`g1 → g151`) + replay da Batalha #12 (3000 vs 1600 dmg) |
 | **7. Quebrando 2000+ Elo na CPU (14:00–16:30)** | *"Portei o Transformer pra C++ AVX2 (0,28 ms) + Mini-Nash no Turno 2: 16–0 na versão de 100 ms!"* | Benchmark `100ms → 500ms → 2000ms` + replay cinematográfico `alphastar-deep vs alphastar-deep` |
+| **8. Expert Iteration & 2600 Elo (16:30–19:00)** | *"Destilei a busca C++ de volta na GPU: a rede pura de 0,9 ms saltou +313 Elo (93,3% no v3!) e a busca H=3 quebrou ~2600 Elo"* | Gráfico `v3-pure (1727)` → `v5-pure (2040)` → `5s H=3 (~2594 Elo)` em `1.092` partidas |
