@@ -81,7 +81,7 @@ inline SuperHybridResult run_super_hybrid_search(
   const bool is_endgame_duel = (my_alive_cnt <= 2 && opp_alive_cnt <= 2);
 
   const int t2_samples = (h2_weight > 0.0)
-    ? ((budget_ms >= 1800.0) ? 4 : ((budget_ms >= 350.0) ? 3 : 1))
+    ? ((budget_ms >= 7500.0) ? 4 : ((budget_ms >= 350.0) ? 3 : 1))
     : 0;
   const bool do_h3_cfg = (h2_weight > 0.0 && (
       budget_ms >= 3500.0 ||
