@@ -378,9 +378,17 @@ function create_agent(id, options = {}) {
         : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
           ? DEFAULT_NNUE_V6_MODEL_PATH
           : DEFAULT_NNUE_V3_MODEL_PATH;
+      const v3_path = path.join(__dirname, '..', 'models', 'alphastar_v3.json');
+      const has_v3 = fs.existsSync(v3_path);
       return create_super_hybrid_agent({
         name: 'super-hybrid-v6',
         model_path: options.model_path || DEFAULT_ALPHASTAR_JSON_PATH,
+        model_path_2: options.model_path_2 !== undefined ? options.model_path_2 : null,
+        ens_blend: options.ens_blend ?? 0.0,
+        my_net2_seeds: options.my_net2_seeds ?? 0,
+        opp_net2_seeds: options.opp_net2_seeds ?? 0,
+        flags: options.flags ?? ((1 << 0) | (1 << 1)),
+        use_tactical_seeds: options.use_tactical_seeds ?? true,
         nnue_model_path: options.nnue_model_path || default_nn,
         nn_blend: options.nn_blend ?? 0.45,
         as_value_blend: options.as_value_blend ?? 0.35,
