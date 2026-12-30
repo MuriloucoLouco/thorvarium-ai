@@ -387,7 +387,7 @@ function create_agent(id, options = {}) {
         ens_blend: options.ens_blend ?? 0.0,
         my_net2_seeds: options.my_net2_seeds ?? 0,
         opp_net2_seeds: options.opp_net2_seeds ?? 0,
-        flags: options.flags ?? ((1 << 0) | (1 << 1)),
+        flags: options.flags ?? ((1 << 0) | (1 << 1) | (1 << 3) | (1 << 4)),
         use_tactical_seeds: options.use_tactical_seeds ?? true,
         nnue_model_path: options.nnue_model_path || default_nn,
         nn_blend: options.nn_blend ?? 0.45,
