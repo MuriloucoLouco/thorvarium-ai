@@ -127,7 +127,16 @@ Após retomar o checkpoint `v4` (`18,96M` steps) com o **`gpu_pack v5`** (adicio
 | **4. Busca Média (`500 ms`)** | **18–4–10** | **62,5%** | **`+89`** |
 | **5. Deep Think (`2000 ms`)** | 11–1–12 | 47,9% | `-14` *(empate técnico; ainda usando `NNUE v6` destilada do `v3`)* |
 
-- **Diagnóstico:** o salto de **`+458 Elo` na rede pura** (`46,7% → 93,3%`!) comprova o poder do ciclo **AlphaZero / Expert Iteration** (destilar a busca C++ de `2280+ Elo` de volta nos pesos da rede neural na GPU). Promovido para **modelo padrão** em `agents/rl/alphastar_net.js`. Próximo passo natural em CPU: calibrar `as_value_blend` para o `v5` e destilar `NNUE v7` a partir do `v5` para destravar o mesmo salto em `2000 ms` e `5000 ms`!
+- **Diagnóstico:** o salto de **`+458 Elo` na rede pura** (`46,7% → 93,3%`!) comprova o poder do ciclo **AlphaZero / Expert Iteration** (destilar a busca C++ de `2280+ Elo` de volta nos pesos da rede neural na GPU). Promovido para **modelo padrão** em `agents/rl/alphastar_net.js`.
+- **Calibração `as_value_blend` para `v5` (`648` partidas):** `0,35` manteve-se como ótimo (`0,45` e `0,55` perderam em `100 ms` e `500 ms`, `0,25` empatou em `50,0%`).
+- **Destilação `NNUE v7` a partir do `v5` (`agents/hybrid/nnue_v7_distill.js` → `models/nnue_v7.json`):**
+  - Mantendo a arquitetura rápida `80→128→64→1` (`18.689` params, ~4 µs/eval AVX2) treinada em `52.914` amostras de `440` jogos `v5 H=2` + `2.000` jogos `v5-pure`, caiu o `val_mse` de `0,1109 → 0,0910` (`-18%`) e subiu `sign_acc` de `78,2% → 80,9%`.
+  - **Resultado A/B dentro do `alphastar-h2 (v5)` (`184` jogos):** **`63–9–48` (`56,3%`, `+44 Elo`) em `100 ms`** e **`35–4–25` (`57,8%`, `+55 Elo`) em `500 ms`** (`98–13–73`, **`+48 Elo`** combinado!). Ativada como NNUE padrão do `alphastar-h2`/`alphastar-deep` em `agents/registry.js`.
+- **Escada Oficial `v5 + NNUE v7` (`392` partidas, `results/bench_accurate_v5_nn7.md`):**
+  - `v5-5000ms-H3` vs `v5-2000ms`: **`16–3–9` (`62,5%`, `+89 Elo`)** | vs `v5-500ms`: **`12–2–2` (`81,3%`, `+255 Elo`)**
+  - `v5-2000ms` vs `v5-500ms`: **`24–3–5` (`79,7%`, `+237 Elo`)** | vs `v5-100ms`: **`21–0–3` (`87,5%`, `+338 Elo`)**
+  - `v5-100ms` vs `v3-100ms`: **`17–3–12` (`57,8%`, `+55 Elo`)** | `v5-pure (0,9 ms)` vs `nnue-v6-100ms`: **`25–2–5` (`81,3%`, `+255 Elo`)**!
+  - *(Nota de âncora: nessa rodada `legacy-dificil` empatou 3 jogos em vez de 1, deslocando `hardcore` de `1485` para `1390` na escala bruta; mantendo a escala comparável de `hardcore = 1485`, `v5-5000ms-H3` fecha na faixa de `~2520–2690+ Elo` com `62,5%` reprodutível sobre `2s` e `79,7%` de `2s` sobre `500ms`.)*
 
 ---
 
