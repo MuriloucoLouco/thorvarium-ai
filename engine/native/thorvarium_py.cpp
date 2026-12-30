@@ -795,4 +795,70 @@ THORPY_API void vec_step_selfplay(
   }
 }
 
+THORPY_API void vec_eval_pairs(
+  void* handle,
+  const int32_t* own_actions_in, // [num_envs * K * 12]
+  const int32_t* opp_actions_in, // [num_envs * M * 12]
+  int K,
+  int M,
+  float* obs_own_out,            // [num_envs * K * M * OBS_FLAT]
+  float* obs_opp_out,            // [num_envs * K * M * OBS_FLAT]
+  float* rew_out,                // [num_envs * K * M]
+  int32_t* done_out              // [num_envs * K * M]
+) {
+  auto* pool = static_cast<thorpy::VecPool*>(handle);
+  const int N = pool->num_envs;
+  const int KM = K * M;
+  #pragma omp parallel for schedule(static) if(pool->threads > 1) num_threads(pool->threads)
+  for (int i = 0; i < N; ++i) {
+    const auto& base_slot = pool->envs[i];
+    const int tm = base_slot.team;
+    const int opp_tm = (tm == 1) ? 2 : 1;
+
+    double hp_own_0 = 0.0, hp_opp_0 = 0.0;
+    for (int s = 1; s <= 6; ++s) if (base_slot.st.ships[s].alive) {
+      if (base_slot.st.ships[s].team == tm) hp_own_0 += base_slot.st.ships[s].hp;
+      else hp_opp_0 += base_slot.st.ships[s].hp;
+    }
+
+    for (int k = 0; k < K; ++k) {
+      const int32_t* own_ptr = own_actions_in + (i * K + k) * 12;
+      for (int m = 0; m < M; ++m) {
+        const int32_t* opp_ptr = opp_actions_in + (i * M + m) * 12;
+        const int flat_idx = i * KM + k * M + m;
+
+        thorpy::EnvSlot tmp = base_slot;
+        thorpy::Move combined[7];
+        for (int s = 0; s <= 6; ++s) combined[s].present = false;
+        thorpy::decode_agent_actions(tmp.st, tm, own_ptr, combined);
+        thorpy::decode_agent_actions(tmp.st, opp_tm, opp_ptr, combined);
+        thorpy::resolve_turn(tmp.st, combined, &tmp.rng);
+
+        double hp_own_1 = 0.0, hp_opp_1 = 0.0;
+        for (int s = 1; s <= 6; ++s) if (tmp.st.ships[s].alive) {
+          if (tmp.st.ships[s].team == tm) hp_own_1 += tmp.st.ships[s].hp;
+          else hp_opp_1 += tmp.st.ships[s].hp;
+        }
+
+        float reward = static_cast<float>(((hp_opp_0 - hp_opp_1) - (hp_own_0 - hp_own_1)) / 2400.0);
+        const bool done = (tmp.st.outcome != 0) || (tmp.st.round > 35);
+        if (done) {
+          if ((tm == 1 && tmp.st.outcome == 1) || (tm == 2 && tmp.st.outcome == 2)) reward += 1.0f;
+          else if ((tm == 1 && tmp.st.outcome == 2) || (tm == 2 && tmp.st.outcome == 1)) reward -= 1.0f;
+          else if (tmp.st.outcome == 0) {
+            reward += std::clamp(static_cast<float>((hp_own_1 - hp_opp_1) / 2400.0), -0.45f, 0.45f);
+          }
+        }
+
+        tmp.team = tm;
+        thorpy::write_obs_12x20(tmp, obs_own_out + flat_idx * thorpy::OBS_FLAT);
+        tmp.team = opp_tm;
+        thorpy::write_obs_12x20(tmp, obs_opp_out + flat_idx * thorpy::OBS_FLAT);
+        rew_out[flat_idx] = reward;
+        done_out[flat_idx] = done ? 1 : 0;
+      }
+    }
+  }
+}
+
 } // extern "C"

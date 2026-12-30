@@ -54,6 +54,19 @@ class NativeVecThorvariumEnv:
             ctypes.POINTER(ctypes.c_int32),
         ]
         self.lib.vec_step_selfplay.restype = None
+        if hasattr(self.lib, "vec_eval_pairs"):
+            self.lib.vec_eval_pairs.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_int32),
+                ctypes.POINTER(ctypes.c_int32),
+                ctypes.c_int,
+                ctypes.c_int,
+                ctypes.POINTER(ctypes.c_float),
+                ctypes.POINTER(ctypes.c_float),
+                ctypes.POINTER(ctypes.c_float),
+                ctypes.POINTER(ctypes.c_int32),
+            ]
+            self.lib.vec_eval_pairs.restype = None
 
         self.num_envs = num_envs
         self.handle = self.lib.vec_create(num_envs, threads)
@@ -107,6 +120,36 @@ class NativeVecThorvariumEnv:
             self.win.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
         )
         return self.obs.copy(), self.rew.copy(), self.done.copy(), self.win.copy()
+
+    def eval_pairs(self, own_actions_k: np.ndarray, opp_actions_m: np.ndarray):
+        """
+        Simula TODOS os K x M pares simultâneos para cada um dos N ambientes em paralelo (OpenMP)
+        SEM mutar o estado vivo dos ambientes!
+          own_actions_k: [N, K, 3, 4] ou [N, K, 12]
+          opp_actions_m: [N, M, 3, 4] ou [N, M, 12]
+        Retorna: obs_own [N, K, M, 12, 20], obs_opp [N, K, M, 12, 20], rew [N, K, M], done [N, K, M]
+        """
+        N = self.num_envs
+        K = int(own_actions_k.shape[1])
+        M = int(opp_actions_m.shape[1])
+        own_c = np.ascontiguousarray(own_actions_k.reshape(N, K, 12), dtype=np.int32)
+        opp_c = np.ascontiguousarray(opp_actions_m.reshape(N, M, 12), dtype=np.int32)
+        obs_own = np.empty((N, K, M, 12, 20), dtype=np.float32)
+        obs_opp = np.empty((N, K, M, 12, 20), dtype=np.float32)
+        rew = np.empty((N, K, M), dtype=np.float32)
+        done = np.empty((N, K, M), dtype=np.int32)
+        self.lib.vec_eval_pairs(
+            self.handle,
+            own_c.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            opp_c.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            K,
+            M,
+            obs_own.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            obs_opp.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            rew.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            done.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+        )
+        return obs_own, obs_opp, rew, done
 
     def close(self):
         if getattr(self, "handle", None):

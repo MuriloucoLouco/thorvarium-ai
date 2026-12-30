@@ -6,6 +6,7 @@ const {
   is_native_available,
   run_double_oracle_native,
   run_double_oracle_alphastar_native,
+  run_sm_mcts_alphastar_native,
   alphastar_forward_native,
 } = require('../../engine/native/index.js');
 const {
@@ -342,8 +343,103 @@ function create_alphastar_h2_agent({
   };
 }
 
+/**
+ * Agente SM-MCTS-v6 (Simultaneous-Move MCTS com Regret Matching+ & Progressive Widening):
+ * Árvore crescente real de profundidade variável (H=2..8) guiada pelo Transformer AlphaStar + NNUE.
+ */
+function create_sm_mcts_agent({
+  name = 'sm-mcts-v6',
+  model_path = DEFAULT_ALPHASTAR_JSON_PATH,
+  nnue_model_path = null,
+  nn_blend = 0.45,
+  as_value_blend = 0.35,
+  weights = DEFAULT_WEIGHTS,
+  evolved_loadouts = null,
+  my_neural_seeds = 10,
+  opp_neural_seeds = 6,
+  root_k = 10,
+  max_depth = 8,
+  threads = 1,
+  use_regime = true,
+  adaptive_time = true,
+} = {}) {
+  const net = load_alphastar_net(model_path);
+  let nn_sizes = null;
+  let nn_params = null;
+  if (nn_blend > 0 && nnue_model_path && fs.existsSync(nnue_model_path)) {
+    const data = JSON.parse(fs.readFileSync(nnue_model_path, 'utf8'));
+    const mlp = CompactMLP.fromJSON(data.network || data);
+    nn_sizes = mlp.sizes;
+    nn_params = mlp.get_flat_params();
+  }
+
+  return {
+    name,
+    paradigm: 'neural-sm-mcts-rm-plus-progressive-widening',
+    choose_loadout({ equipe, seed, rng }) {
+      const r = rng || mulberry32(seed || 1);
+      return choose_alphastar_loadout(equipe, r, evolved_loadouts);
+    },
+    plan_turn(eng, team, { time_budget_ms = 500, match_budget_remaining_ms = null, seed = 1, rng } = {}) {
+      const r = rng || mulberry32(seed || 1);
+      const enemy_team = team === 1 ? 2 : 1;
+
+      const regime_info = use_regime
+        ? classify_regime(eng, team, weights)
+        : { weights, h2_mult: 1.0, pikl_lambda: 0.05, criticality: 1.0, obvious_blowout: false, my_alive: 3, opp_alive: 3 };
+
+      const eff_budget_ms = allocate_turn_budget(time_budget_ms, regime_info, {
+        match_budget_remaining_ms,
+        adaptive: adaptive_time,
+      });
+
+      const t0 = performance.now();
+      const my_neural = sample_alphastar_seeds(eng, team, net, my_neural_seeds, r);
+      const opp_neural = sample_alphastar_seeds(eng, enemy_team, net, opp_neural_seeds, r);
+
+      if (!is_native_available() || !net || !net.raw_weights) {
+        return my_neural[0] || generate_candidates(eng, team, 1, r, weights)[0];
+      }
+
+      const my_heur = generate_candidates(eng, team, 4, r, regime_info.weights);
+      const opp_heur = generate_candidates(eng, enemy_team, 3, r, DEFAULT_WEIGHTS);
+      const my_seeds = [...my_neural, ...my_heur];
+      const opp_seeds = [...opp_neural, ...opp_heur];
+
+      const elapsed = performance.now() - t0;
+      const search_budget = Math.max(20, eff_budget_ms - elapsed);
+      const dyn_root_k = search_budget >= 2000 ? Math.max(root_k, 12) : search_budget >= 400 ? root_k : Math.min(root_k, 8);
+
+      const res = run_sm_mcts_alphastar_native({
+        eng,
+        my_seeds,
+        opp_seeds,
+        weights: regime_info.weights,
+        nn_sizes,
+        nn_params,
+        nn_blend: nn_params ? nn_blend : 0.0,
+        as_weights: net.raw_weights,
+        as_value_blend,
+        team,
+        time_budget_ms: search_budget,
+        seed,
+        root_k: dyn_root_k,
+        max_depth,
+        threads,
+      });
+
+      if (!res.plans || res.plans.length === 0) return my_seeds[0];
+      if (res.plans.length === 1) return res.plans[0];
+
+      const chosen_idx = sample_distribution(res.strategy, r);
+      return res.plans[chosen_idx] || res.plans[0];
+    },
+  };
+}
+
 module.exports = {
   create_alphastar_pure_agent,
   create_alphastar_search_agent,
   create_alphastar_h2_agent,
+  create_sm_mcts_agent,
 };

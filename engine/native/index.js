@@ -335,11 +335,90 @@ function run_double_oracle_alphastar_native({
   return { plans, matrix, evals: res.evals, as_evals: res.asEvals };
 }
 
+function run_sm_mcts_alphastar_native({
+  eng,
+  my_seeds,
+  opp_seeds,
+  weights,
+  nn_sizes = null,
+  nn_params = null,
+  nn_blend = 0,
+  as_weights,
+  as_value_blend = 0.35,
+  team = 1,
+  time_budget_ms = 500,
+  seed = 1,
+  root_k = 10,
+  max_depth = 8,
+  threads = 1,
+}) {
+  if (!native || !native.runSmMctsAlphaStar) {
+    throw new Error('Addon nativo C++ SM-MCTS AlphaStar não compilado');
+  }
+  const enemy_team = team === 1 ? 2 : 1;
+  const st = pack_engine_state(eng);
+  const my_buf = pack_plans_batch(my_seeds, team);
+  const opp_buf = pack_plans_batch(opp_seeds, enemy_team);
+  const w_buf = pack_eval_weights(weights);
+  const sizes_buf = nn_sizes ? Int32Array.from(nn_sizes) : new Int32Array(0);
+  const params_buf = nn_params instanceof Float32Array ? nn_params : Float32Array.from(nn_params || []);
+
+  const res = native.runSmMctsAlphaStar(
+    st,
+    my_buf,
+    opp_buf,
+    w_buf,
+    sizes_buf,
+    params_buf,
+    nn_blend,
+    as_weights,
+    as_value_blend,
+    team,
+    time_budget_ms,
+    seed | 0,
+    root_k,
+    max_depth,
+    threads
+  );
+
+  const plans = [];
+  for (let i = 0; i < res.topK; i += 1) {
+    plans.push(unpack_plan_from_buf(res.plans, i * 21));
+  }
+  return {
+    plans,
+    strategy: Array.from(res.strategy),
+    q_values: Array.from(res.qValues),
+    visits: Array.from(res.visits),
+    total_sims: res.totalSims,
+    total_nodes: res.totalNodes,
+    max_depth: res.maxDepth,
+    as_evals: res.asEvals,
+  };
+}
+
+function test_rm_plus_matrix_native(matrix, iters = 25000, seed = 42) {
+  if (!native || !native.testRmPlusMatrix) {
+    throw new Error('Addon nativo C++ testRmPlusMatrix não compilado');
+  }
+  const rows = matrix.length;
+  const cols = matrix[0].length;
+  const flat = new Float64Array(rows * cols);
+  for (let i = 0; i < rows; i += 1) {
+    for (let j = 0; j < cols; j += 1) {
+      flat[i * cols + j] = matrix[i][j];
+    }
+  }
+  return Array.from(native.testRmPlusMatrix(flat, rows, cols, iters, seed | 0));
+}
+
 module.exports = {
   is_native_available,
   simulate_turn_native,
   run_double_oracle_native,
   run_double_oracle_alphastar_native,
+  run_sm_mcts_alphastar_native,
+  test_rm_plus_matrix_native,
   alphastar_forward_native,
   eval_matrix_native,
   run_sm_mcts_native,

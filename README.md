@@ -22,6 +22,7 @@ Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2*
 | `alphastar-search` | **Híbrido H=1 (`1633 Elo` / `1788 Glicko-2`)** | `ThorvariumAlphaStarNet` (9 modos de mira preditiva) + busca exata C++17 Double Oracle + NNUE |
 | `alphastar-h2` | **Campeão Rápido `v5 + NNUE v7`** | Transformer C++17 **`v5` autoregressivo** + **`NNUE v7`** (`+48 Elo`) + **Batch Duplo AVX2 2×4 FMA** + **CFR+/RM+** + **Calibração `H=1→H=2`** (`+55` a `+61 Elo @ 100 ms` / `+89 Elo @ 500 ms` sobre `v3`) |
 | `alphastar-deep` | **Campeão Deep Think `v5 + NNUE v7` (`2s` / `5s H=3`)** | Escalonamento *anytime* (`79,7%` `2s vs 500ms`, `62,5%` `5s H=3 vs 2s`, `81,3%` `5s H=3 vs 500ms`), **`H=3` seletivo no suporte Mini-Nash** e **Endgame `H=4`** |
+| `sm-mcts-v6` | **Árvore Crescente GT-CFR / SM-MCTS (C++17)** | Árvore simultânea de profundidade variável (`H=2..8`), Equilíbrio Exato CFR+ por nó, calibração de horizonte e paralelização na raiz (`engine/native/sm_mcts.hpp`) |
 
 *(Abordagens que atingiram teto claro de Elo ou foram estritamente dominadas — `sm-mcts`, `neuro-es`, `nash-matrix`, `rhea`/`rhea-nash` JS e `nnue` v1 — ficam preservadas em [agents/archive/README.md](agents/archive/README.md). O diário cronológico está em [docs/AI_DEVLOG.md](docs/AI_DEVLOG.md) e o caderno completo de pesquisa, ablações positivas/negativas e lições aprendidas está em [docs/RESEARCH_AND_ABLATIONS.md](docs/RESEARCH_AND_ABLATIONS.md).)*
 
@@ -66,6 +67,12 @@ npm run train:policy -- --epochs 45
 npm run preflight:gpu
 npm run train:gpu -- --minutes 180 --num-envs 64 --rollout-steps 64 --threads 8 --resume --out models/alphastar_v4.pt
 PYTHONPATH=. .venv/bin/python agents/rl/export_alphastar.py models/alphastar_v4.pt
+
+# AlphaZero v6 (Sampled Nash Search no Self-Play + HL-Gauss + Crítico Bilinear Q(s,a1,a2), pronto para GPU local / Kaggle / Modal)
+npm run preflight:v6
+npm run train:v6 -- --preset small --minutes 180 --num-envs 64 --threads 8 --resume --out models/alphazero_v6.pt
+# Cloud GPU via Modal ($30/mês grátis no plano Starter):
+# modal run gpu_pack/modal_train_v6.py --preset medium --minutes 180 --resume
 
 # Torneio round-robin paralelo com partidas espelhadas (Elo + Glicko-2 + Nash Matrix)
 npm run tournament -- --pairs 6 --budget 50
