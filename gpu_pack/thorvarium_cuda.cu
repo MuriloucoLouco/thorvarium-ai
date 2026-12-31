@@ -508,9 +508,10 @@ __device__ void resolve_turn_dev(State& st, const Move moves[7], Rng* bh_rng) {
     if (st.ships[i].alive) st.ships[i].last_arma = ord_arma[i];
   }
 
+  // checaGameOver() fiel ao frame_145 de thorvarium2.swf: mortas2 conta 3..6 (inclui nave 3!)
   int m1 = 0, m2 = 0;
   for (int i = 1; i <= 3; ++i) if (!st.ships[i].alive) m1++;
-  for (int i = 4; i <= 6; ++i) if (!st.ships[i].alive) m2++;
+  for (int i = 3; i <= 6; ++i) if (!st.ships[i].alive) m2++;
   if (m1 >= 3 && m2 >= 3) st.outcome = 3;
   else if (m1 >= 3) st.outcome = 2;
   else if (m2 >= 3) st.outcome = 1;
