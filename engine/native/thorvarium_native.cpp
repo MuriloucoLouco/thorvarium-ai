@@ -6,6 +6,9 @@
 #include <array>
 #include <vector>
 #include <chrono>
+#ifdef __AVX2__
+#include <immintrin.h>
+#endif
 #ifdef _OPENMP
 #include <omp.h>
 #endif
@@ -698,6 +701,13 @@ struct NnueNet {
   int total_params = 0;
   double blend = 0.0;
 
+  static inline float fast_tanh(float x) {
+    if (x < -3.0f) return -1.0f;
+    if (x > 3.0f) return 1.0f;
+    const float x2 = x * x;
+    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+  }
+
   __attribute__((optimize("fast-math", "unroll-loops")))
   double forward(const float* __restrict__ in) const {
     alignas(32) float buf_a[256];
@@ -705,6 +715,18 @@ struct NnueNet {
     const float* __restrict__ cur = in;
     float* __restrict__ nxt = buf_a;
     int offset = 0;
+#ifdef __AVX2__
+    auto hsum256 = [](__m256 v) -> float {
+      __m128 lo = _mm256_castps256_ps128(v);
+      __m128 hi = _mm256_extractf128_ps(v, 1);
+      __m128 s = _mm_add_ps(lo, hi);
+      __m128 shuf = _mm_movehdup_ps(s);
+      s = _mm_add_ps(s, shuf);
+      shuf = _mm_movehl_ps(shuf, s);
+      s = _mm_add_ss(s, shuf);
+      return _mm_cvtss_f32(s);
+    };
+#endif
     for (int l = 0; l < n_layers; ++l) {
       const int fin = sizes[l];
       const int fout = sizes[l + 1];
@@ -712,32 +734,51 @@ struct NnueNet {
       offset += fin * fout;
       const float* __restrict__ b = params + offset;
       offset += fout;
+#ifdef __AVX2__
+      const int fin8 = fin & ~7;
+#endif
       int o = 0;
       for (; o + 3 < fout; o += 4) {
         const float* __restrict__ r0 = w + (o + 0) * fin;
         const float* __restrict__ r1 = w + (o + 1) * fin;
         const float* __restrict__ r2 = w + (o + 2) * fin;
         const float* __restrict__ r3 = w + (o + 3) * fin;
+#ifdef __AVX2__
+        __m256 v0 = _mm256_setzero_ps(), v1 = _mm256_setzero_ps();
+        __m256 v2 = _mm256_setzero_ps(), v3 = _mm256_setzero_ps();
+        int i = 0;
+        for (; i < fin8; i += 8) {
+          __m256 vx = _mm256_loadu_ps(cur + i);
+          v0 = _mm256_fmadd_ps(_mm256_loadu_ps(r0 + i), vx, v0);
+          v1 = _mm256_fmadd_ps(_mm256_loadu_ps(r1 + i), vx, v1);
+          v2 = _mm256_fmadd_ps(_mm256_loadu_ps(r2 + i), vx, v2);
+          v3 = _mm256_fmadd_ps(_mm256_loadu_ps(r3 + i), vx, v3);
+        }
+        float s0 = b[o + 0] + hsum256(v0), s1 = b[o + 1] + hsum256(v1);
+        float s2 = b[o + 2] + hsum256(v2), s3 = b[o + 3] + hsum256(v3);
+        for (; i < fin; ++i) {
+          const float ci = cur[i];
+          s0 += r0[i] * ci; s1 += r1[i] * ci; s2 += r2[i] * ci; s3 += r3[i] * ci;
+        }
+#else
         float s0 = b[o + 0], s1 = b[o + 1], s2 = b[o + 2], s3 = b[o + 3];
         #pragma omp simd reduction(+:s0,s1,s2,s3)
         for (int i = 0; i < fin; ++i) {
           const float ci = cur[i];
-          s0 += r0[i] * ci;
-          s1 += r1[i] * ci;
-          s2 += r2[i] * ci;
-          s3 += r3[i] * ci;
+          s0 += r0[i] * ci; s1 += r1[i] * ci; s2 += r2[i] * ci; s3 += r3[i] * ci;
         }
-        nxt[o + 0] = std::tanh(s0);
-        nxt[o + 1] = std::tanh(s1);
-        nxt[o + 2] = std::tanh(s2);
-        nxt[o + 3] = std::tanh(s3);
+#endif
+        nxt[o + 0] = fast_tanh(s0);
+        nxt[o + 1] = fast_tanh(s1);
+        nxt[o + 2] = fast_tanh(s2);
+        nxt[o + 3] = fast_tanh(s3);
       }
       for (; o < fout; ++o) {
         float sum = b[o];
         const float* __restrict__ row = w + o * fin;
         #pragma omp simd reduction(+:sum)
         for (int i = 0; i < fin; ++i) sum += row[i] * cur[i];
-        nxt[o] = std::tanh(sum);
+        nxt[o] = fast_tanh(sum);
       }
       cur = nxt;
       nxt = (nxt == buf_a) ? buf_b : buf_a;
@@ -800,6 +841,10 @@ void extract_features(const State& st, int team, float out[44]) {
   }
 }
 
+inline double fast_hypot(double dx, double dy) noexcept {
+  return std::sqrt(dx * dx + dy * dy);
+}
+
 void extract_features_v3(const State& st, int team, float out[80]) {
   std::memset(out, 0, sizeof(float) * 80);
   const bool flip = (team == 2);
@@ -826,13 +871,13 @@ void extract_features_v3(const State& st, int team, float out[80]) {
   for (int i = 0; i < no; ++i) if (own[i]->alive) {
     own_alive++; own_hp += std::max(0.0, own[i]->hp); own_spd += own[i]->speed;
     if (own[i]->disabled) own_dis++;
-    own_cdist += std::hypot(own[i]->x - cx, own[i]->y - cy);
+    own_cdist += fast_hypot(own[i]->x - cx, own[i]->y - cy);
   }
   for (int i = 0; i < ne; ++i) if (opp[i]->alive) {
     opp_alive++; opp_hp += std::max(0.0, opp[i]->hp); opp_spd += opp[i]->speed;
     if (opp[i]->hp <= opp[i]->max_hp * 0.35) low_opp++;
     if (opp[i]->disabled) opp_dis++;
-    opp_cdist += std::hypot(opp[i]->x - cx, opp[i]->y - cy);
+    opp_cdist += fast_hypot(opp[i]->x - cx, opp[i]->y - cy);
   }
 
   out[0] = static_cast<float>(own_alive / 3.0);
@@ -876,7 +921,7 @@ void extract_features_v3(const State& st, int team, float out[80]) {
       if (!opp[j]->alive) continue;
       const double bx = opp[j]->cloaked ? opp[j]->prev_x : opp[j]->x;
       const double by = opp[j]->cloaked ? opp[j]->prev_y : opp[j]->y;
-      const double d = std::hypot(bx - own[i]->x, by - own[i]->y);
+      const double d = fast_hypot(bx - own[i]->x, by - own[i]->y);
       if (d < min_d) min_d = d;
       sum_d += d;
       pair_cnt++;
@@ -888,11 +933,11 @@ void extract_features_v3(const State& st, int team, float out[80]) {
   int own_p = 0, opp_p = 0;
   for (int i = 0; i < no; ++i) if (own[i]->alive)
     for (int j = i + 1; j < no; ++j) if (own[j]->alive) {
-      own_spread += std::hypot(own[i]->x - own[j]->x, own[i]->y - own[j]->y); own_p++;
+      own_spread += fast_hypot(own[i]->x - own[j]->x, own[i]->y - own[j]->y); own_p++;
     }
   for (int i = 0; i < ne; ++i) if (opp[i]->alive)
     for (int j = i + 1; j < ne; ++j) if (opp[j]->alive) {
-      opp_spread += std::hypot(opp[i]->x - opp[j]->x, opp[i]->y - opp[j]->y); opp_p++;
+      opp_spread += fast_hypot(opp[i]->x - opp[j]->x, opp[i]->y - opp[j]->y); opp_p++;
     }
 
   out[68] = static_cast<float>(std::min(1.0, min_d / 750.0));
@@ -1047,19 +1092,19 @@ double evaluate_state_cpp(const State& st, int team, const EvalWeights& w, const
       score += s.hp * w.hp_own + w.alive_bonus;
       if (s.disabled) score -= (w.disabled_own_penalty + 0.35 * s.hp);
       if (s.can_cloak && (s.arma1 == W_CLOAK || s.arma2 == W_CLOAK)) score += w.cloak_ready_bonus;
-      score -= std::hypot(s.x - cx, s.y - cy) * w.center_control;
+      score -= fast_hypot(s.x - cx, s.y - cy) * w.center_control;
       if (st.cenario == 1 && st.n_asteroids > 1) {
         for (int k = 1; k < st.n_asteroids; ++k) {
           const double ax = (st.asteroids[k].aabb.xmin + st.asteroids[k].aabb.xmax) * 0.5;
           const double ay = (st.asteroids[k].aabb.ymin + st.asteroids[k].aabb.ymax) * 0.5;
-          const double d = std::hypot(s.x - ax, s.y - ay);
+          const double d = fast_hypot(s.x - ax, s.y - ay);
           if (d < 55.0) score -= (55.0 - d) * w.hazard_penalty;
         }
       }
       if (st.cenario == 2 && st.has_bh) {
         const double bx = (st.bh_aabb.xmin + st.bh_aabb.xmax) * 0.5;
         const double by = (st.bh_aabb.ymin + st.bh_aabb.ymax) * 0.5;
-        const double d = std::hypot(s.x - bx, s.y - by);
+        const double d = fast_hypot(s.x - bx, s.y - by);
         // Com HP muito baixo, o Buraco Negro pode ser valvula de escape; penalidade reduzida
         const double bh_scale = (s.hp <= s.max_hp * 0.35) ? 0.45 : 1.0;
         if (d < 65.0) score -= (65.0 - d) * w.hazard_penalty * bh_scale;
@@ -1083,7 +1128,7 @@ double evaluate_state_cpp(const State& st, int team, const EvalWeights& w, const
 
   for (int i = 0; i < n_own; ++i) {
     for (int j = i + 1; j < n_own; ++j) {
-      const double d = std::hypot(st.ships[own_ids[i]].x - st.ships[own_ids[j]].x,
+      const double d = fast_hypot(st.ships[own_ids[i]].x - st.ships[own_ids[j]].x,
                                   st.ships[own_ids[i]].y - st.ships[own_ids[j]].y);
       if (d < 68.0) score -= (68.0 - d) * w.aoe_spread_penalty;
     }
