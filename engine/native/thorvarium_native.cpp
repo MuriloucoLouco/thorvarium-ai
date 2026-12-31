@@ -112,10 +112,7 @@ inline double flash_rotation_deg(double dx, double dy) {
   return (-180.0 * std::atan2(dx, dy)) / PI;
 }
 
-inline AABB transform_rect_to_aabb(const AABB& rect, double x, double y, double rotation, double scale) {
-  const double rad = rotation * DEG_TO_RAD;
-  const double c = std::cos(rad);
-  const double s = std::sin(rad);
+inline AABB transform_rect_to_aabb_cs(const AABB& rect, double x, double y, double c, double s, double scale) {
   const double x0 = rect.xmin * scale;
   const double x1 = rect.xmax * scale;
   const double y0 = rect.ymin * scale;
@@ -136,6 +133,11 @@ inline AABB transform_rect_to_aabb(const AABB& rect, double x, double y, double 
     quantize_twips(std::min({gy0, gy1, gy2, gy3})),
     quantize_twips(std::max({gy0, gy1, gy2, gy3})),
   };
+}
+
+inline AABB transform_rect_to_aabb(const AABB& rect, double x, double y, double rotation, double scale) {
+  const double rad = rotation * DEG_TO_RAD;
+  return transform_rect_to_aabb_cs(rect, x, y, std::cos(rad), std::sin(rad), scale);
 }
 
 inline bool aabb_intersects(const AABB& a, const AABB& b) {
@@ -238,12 +240,12 @@ void resolve_turn(State& st, const Move moves[7]) {
 
   struct Torpedo {
     int shooter;
-    double x, y, rotation, scale, bola_y, dano;
+    double x, y, rotation, c, s, scale, bola_y, dano;
     bool active;
   };
   struct Granada {
     int shooter;
-    double x, y, rotation, bola_y, vgranada, dano;
+    double x, y, rotation, c, s, bola_y, vgranada, dano;
     uint8_t hit_mask;
     int exploding_frame;
     bool active;
@@ -274,6 +276,67 @@ void resolve_turn(State& st, const Move moves[7]) {
     }
   };
 
+  // Precomputed per-ship rotated relative AABB offsets (rotation is constant for the entire turn!)
+  AABB ship_nave_rel[7];
+  AABB ship_centro_rel[7];
+  AABB ship_nave_cache[7];
+
+  auto precompute_ship_rel = [&](int i) {
+    const Ship& s = st.ships[i];
+    const int m = (s.model >= 1 && s.model <= 5) ? s.model : 3;
+    const auto& ms = MODEL_SPECS[m];
+    const double rad = s.rotation * DEG_TO_RAD;
+    const double c = std::cos(rad);
+    const double sn = std::sin(rad);
+    auto rot_bounds = [&](const AABB& local) -> AABB {
+      const double x0 = local.xmin, x1 = local.xmax, y0 = local.ymin, y1 = local.ymax;
+      const double gx0 = NAVE_OFF_TX + x0 * c - y0 * sn;
+      const double gy0 = NAVE_OFF_TY + x0 * sn + y0 * c;
+      const double gx1 = NAVE_OFF_TX + x1 * c - y0 * sn;
+      const double gy1 = NAVE_OFF_TY + x1 * sn + y0 * c;
+      const double gx2 = NAVE_OFF_TX + x0 * c - y1 * sn;
+      const double gy2 = NAVE_OFF_TY + x0 * sn + y1 * c;
+      const double gx3 = NAVE_OFF_TX + x1 * c - y1 * sn;
+      const double gy3 = NAVE_OFF_TY + x1 * sn + y1 * c;
+      return {std::min({gx0, gx1, gx2, gx3}), std::max({gx0, gx1, gx2, gx3}),
+              std::min({gy0, gy1, gy2, gy3}), std::max({gy0, gy1, gy2, gy3})};
+    };
+    const AABB nave_local = {
+      std::min(ms.bounds.xmin, CENTRO_BOUNDS.xmin),
+      std::max(ms.bounds.xmax, CENTRO_BOUNDS.xmax),
+      std::min(ms.bounds.ymin, CENTRO_BOUNDS.ymin + ms.centro_ty),
+      std::max(ms.bounds.ymax, CENTRO_BOUNDS.ymax + ms.centro_ty),
+    };
+    const AABB centro_local = {
+      CENTRO_BOUNDS.xmin, CENTRO_BOUNDS.xmax,
+      CENTRO_BOUNDS.ymin + ms.centro_ty, CENTRO_BOUNDS.ymax + ms.centro_ty,
+    };
+    ship_nave_rel[i] = rot_bounds(nave_local);
+    ship_centro_rel[i] = rot_bounds(centro_local);
+    ship_nave_cache[i] = {
+      quantize_twips(s.x + ship_nave_rel[i].xmin), quantize_twips(s.x + ship_nave_rel[i].xmax),
+      quantize_twips(s.y + ship_nave_rel[i].ymin), quantize_twips(s.y + ship_nave_rel[i].ymax),
+    };
+  };
+
+  auto update_ship_nave_cache = [&](int i) {
+    const Ship& s = st.ships[i];
+    const AABB& r = ship_nave_rel[i];
+    ship_nave_cache[i] = {
+      quantize_twips(s.x + r.xmin), quantize_twips(s.x + r.xmax),
+      quantize_twips(s.y + r.ymin), quantize_twips(s.y + r.ymax),
+    };
+  };
+
+  auto fast_ship_centro_aabb = [&](int i) -> AABB {
+    const Ship& s = st.ships[i];
+    const AABB& r = ship_centro_rel[i];
+    return {
+      quantize_twips(s.x + r.xmin), quantize_twips(s.x + r.xmax),
+      quantize_twips(s.y + r.ymin), quantize_twips(s.y + r.ymax),
+    };
+  };
+
   // Frame 2
   for (int i = 1; i <= TOTAL_SHIPS; ++i) {
     Ship& s = st.ships[i];
@@ -295,6 +358,7 @@ void resolve_turn(State& st, const Move moves[7]) {
       ord_arma[i] = W_NONE;
       ord_tx[i] = s.x;
       ord_ty[i] = s.y;
+      precompute_ship_rel(i);
       continue;
     }
     s.rotation = m.rotation;
@@ -306,6 +370,7 @@ void resolve_turn(State& st, const Move moves[7]) {
     ord_arma[i] = m.arma;
     ord_tx[i] = m.tx;
     ord_ty[i] = m.ty;
+    precompute_ship_rel(i);
   }
 
   // Frame 3: spawn projectiles & shield
@@ -314,14 +379,20 @@ void resolve_turn(State& st, const Move moves[7]) {
     if (!s.alive) continue;
     const int arma = ord_arma[i];
     if (arma == W_TORPEDO) {
-      torps[n_torps++] = {i, s.x, s.y, flash_rotation_deg(ord_tx[i] - s.x, ord_ty[i] - s.y), 1.0, 0.0, DANOTORPEDO, true};
+      const double rot = flash_rotation_deg(ord_tx[i] - s.x, ord_ty[i] - s.y);
+      const double rad = rot * DEG_TO_RAD;
+      torps[n_torps++] = {i, s.x, s.y, rot, std::cos(rad), std::sin(rad), 1.0, 0.0, DANOTORPEDO, true};
     } else if (arma == W_GRENADE) {
       const double dist = std::hypot(ord_tx[i] - s.x, ord_ty[i] - s.y);
-      grans[n_grans++] = {i, s.x, s.y, flash_rotation_deg(ord_tx[i] - s.x, ord_ty[i] - s.y), 0.0, dist / SIM_STEPS, DANOGRANADA, 0, 0, true};
+      const double rot = flash_rotation_deg(ord_tx[i] - s.x, ord_ty[i] - s.y);
+      const double rad = rot * DEG_TO_RAD;
+      grans[n_grans++] = {i, s.x, s.y, rot, std::cos(rad), std::sin(rad), 0.0, dist / SIM_STEPS, DANOGRANADA, 0, 0, true};
     } else if (arma == W_TRIPLE_TORPEDO) {
       const double base_rot = flash_rotation_deg(ord_tx[i] - s.x, ord_ty[i] - s.y);
       for (int j = 0; j < 3; ++j) {
-        torps[n_torps++] = {i, s.x, s.y, -30.0 + 30.0 * j + base_rot, TRIPLE_SCALE, 0.0, DANOTORPEDO / 3.0, true};
+        const double rot = -30.0 + 30.0 * j + base_rot;
+        const double rad = rot * DEG_TO_RAD;
+        torps[n_torps++] = {i, s.x, s.y, rot, std::cos(rad), std::sin(rad), TRIPLE_SCALE, 0.0, DANOTORPEDO / 3.0, true};
       }
     } else if (arma == W_SHIELD) {
       s.shield = true;
@@ -348,13 +419,13 @@ void resolve_turn(State& st, const Move moves[7]) {
         };
       }
       const AABB shifted = {local_b.xmin, local_b.xmax, local_b.ymin + gran.bola_y, local_b.ymax + gran.bola_y};
-      const AABB gran_aabb = transform_rect_to_aabb(shifted, gran.x, gran.y, gran.rotation, 1.0);
+      const AABB gran_aabb = transform_rect_to_aabb_cs(shifted, gran.x, gran.y, gran.c, gran.s, 1.0);
 
       for (int j = 1; j <= TOTAL_SHIPS; ++j) {
         if (j == gran.shooter) continue;
         Ship& target = st.ships[j];
         if (!target.alive || (gran.hit_mask & (1u << j))) continue;
-        if (aabb_intersects(gran_aabb, get_ship_nave_aabb(target))) {
+        if (aabb_intersects(gran_aabb, ship_nave_cache[j])) {
           gran.hit_mask |= (1u << j);
           if (gran.exploding_frame == 0) gran.exploding_frame = 2;
           const double mult = target.shield ? 0.5 : 1.0;
@@ -378,7 +449,7 @@ void resolve_turn(State& st, const Move moves[7]) {
         TORP_BOLA_BOUNDS.xmin, TORP_BOLA_BOUNDS.xmax,
         TORP_BOLA_BOUNDS.ymin + torp.bola_y, TORP_BOLA_BOUNDS.ymax + torp.bola_y
       };
-      const AABB torp_aabb = transform_rect_to_aabb(shifted, torp.x, torp.y, torp.rotation, torp.scale);
+      const AABB torp_aabb = transform_rect_to_aabb_cs(shifted, torp.x, torp.y, torp.c, torp.s, torp.scale);
 
       if (torp_aabb.xmin > ARENA_MAX_X + 250.0 || torp_aabb.xmax < ARENA_MIN_X - 250.0 ||
           torp_aabb.ymin > ARENA_MAX_Y + 250.0 || torp_aabb.ymax < ARENA_MIN_Y - 250.0) {
@@ -391,7 +462,7 @@ void resolve_turn(State& st, const Move moves[7]) {
         if (j == torp.shooter) continue;
         Ship& target = st.ships[j];
         if (!target.alive) continue;
-        if (aabb_intersects(torp_aabb, get_ship_nave_aabb(target))) {
+        if (aabb_intersects(torp_aabb, ship_nave_cache[j])) {
           const double mult = target.shield ? 0.5 : 1.0;
           target.hp -= torp.dano * mult;
           trigger_atualiza_energia(target);
@@ -437,16 +508,18 @@ void resolve_turn(State& st, const Move moves[7]) {
       laser.x = shooter.x;
       laser.y = shooter.y;
       laser.rotation = flash_rotation_deg(laser.p2x - laser.x, laser.p2y - laser.y);
+      const double lrad = laser.rotation * DEG_TO_RAD;
+      const double lc = std::cos(lrad), ls = std::sin(lrad);
 
       for (int j = 1; j <= TOTAL_SHIPS; ++j) {
         if (j == laser.shooter) continue;
         Ship& target = st.ships[j];
         if (!target.alive) continue;
-        const AABB target_aabb = get_ship_nave_aabb(target);
+        const AABB& target_aabb = ship_nave_cache[j];
         for (int g = 0; g < 23; ++g) {
           const double ty = LASER_GAMBI_TY[g];
           const AABB shifted = {LASER_GAMBI_BOUNDS.xmin, LASER_GAMBI_BOUNDS.xmax, LASER_GAMBI_BOUNDS.ymin + ty, LASER_GAMBI_BOUNDS.ymax + ty};
-          if (aabb_intersects(transform_rect_to_aabb(shifted, laser.x, laser.y, laser.rotation, 1.0), target_aabb)) {
+          if (aabb_intersects(transform_rect_to_aabb_cs(shifted, laser.x, laser.y, lc, ls, 1.0), target_aabb)) {
             const double mult = target.shield ? 0.5 : 1.0;
             target.hp -= laser.dano * mult;
             trigger_atualiza_energia(target);
@@ -461,14 +534,15 @@ void resolve_turn(State& st, const Move moves[7]) {
       if (!si.alive) continue;
       si.x = quantize_twips(si.x + dx[i] / SIM_STEPS);
       si.y = quantize_twips(si.y + dy[i] / SIM_STEPS);
+      update_ship_nave_cache(i);
 
-      const AABB centro_i = get_ship_centro_aabb(si);
+      const AABB centro_i = fast_ship_centro_aabb(i);
 
       for (int j = 1; j <= TOTAL_SHIPS; ++j) {
         if (i == j) continue;
         Ship& sj = st.ships[j];
         if (!sj.alive) continue;
-        if (aabb_intersects(centro_i, get_ship_nave_aabb(sj))) {
+        if (aabb_intersects(centro_i, ship_nave_cache[j])) {
           si.hp -= sj.max_hp / 100.0;
           trigger_atualiza_energia(si);
           sj.hp -= si.max_hp / 100.0;
@@ -492,6 +566,7 @@ void resolve_turn(State& st, const Move moves[7]) {
             si.y = st.bh_dest_y[i];
             dx[i] = 0.0;
             dy[i] = 0.0;
+            update_ship_nave_cache(i);
           }
         }
       }
@@ -530,12 +605,12 @@ void resolve_turn(State& st, const Move moves[7]) {
   for (int i = 1; i <= TOTAL_SHIPS; ++i) {
     Ship& si = st.ships[i];
     if (!si.alive) continue;
-    const AABB centro_i = get_ship_centro_aabb(si);
+    const AABB centro_i = fast_ship_centro_aabb(i);
     for (int j = 1; j <= TOTAL_SHIPS; ++j) {
       if (i == j) continue;
       Ship& sj = st.ships[j];
       if (!sj.alive) continue;
-      if (aabb_intersects(centro_i, get_ship_nave_aabb(sj))) {
+      if (aabb_intersects(centro_i, ship_nave_cache[j])) {
         const double desconto = sj.shield ? 0.5 : 1.0;
         si.hp -= sj.max_hp * desconto;
         trigger_atualiza_energia(si);
@@ -553,7 +628,7 @@ void resolve_turn(State& st, const Move moves[7]) {
                          emps[e].y + EMP_BOUNDS.ymin, emps[e].y + EMP_BOUNDS.ymax};
         for (int j = 1; j <= TOTAL_SHIPS; ++j) {
           if (!st.ships[j].alive) continue;
-          if (aabb_intersects(eb, get_ship_nave_aabb(st.ships[j]))) {
+          if (aabb_intersects(eb, ship_nave_cache[j])) {
             st.ships[j].disabled = true;
           }
         }
@@ -566,7 +641,7 @@ void resolve_turn(State& st, const Move moves[7]) {
                          ads[a].y + AUTODESTRUCT_BOUNDS.ymin, ads[a].y + AUTODESTRUCT_BOUNDS.ymax};
         for (int j = 1; j <= TOTAL_SHIPS; ++j) {
           if (!st.ships[j].alive) continue;
-          if (aabb_intersects(ab, get_ship_nave_aabb(st.ships[j]))) {
+          if (aabb_intersects(ab, ship_nave_cache[j])) {
             st.ships[j].hp -= ads[a].dano;
             trigger_atualiza_energia(st.ships[j]);
           }
@@ -577,6 +652,13 @@ void resolve_turn(State& st, const Move moves[7]) {
     step_torpedoes();
     step_granadas();
     advance_ship_explosions();
+    if (pt >= 6) {
+      bool any_act = false;
+      for (int t = 0; t < n_torps; ++t) if (torps[t].active) { any_act = true; break; }
+      if (!any_act) for (int g = 0; g < n_grans; ++g) if (grans[g].active) { any_act = true; break; }
+      if (!any_act) for (int i = 1; i <= TOTAL_SHIPS; ++i) if (st.ships[i].alive && st.ships[i].exploding_ticks > 0) { any_act = true; break; }
+      if (!any_act) break;
+    }
   }
 
   for (int i = 1; i <= TOTAL_SHIPS; ++i) {
@@ -827,6 +909,126 @@ void extract_features_v3(const State& st, int team, float out[80]) {
   out[79] = opp_alive > 0 ? static_cast<float>(opp_cdist / opp_alive / 400.0) : 0.0f;
 }
 
+inline bool segment_hits_aabb_pad(double x1, double y1, double x2, double y2, const AABB& b, double pad = 4.0) {
+  const double xmin = b.xmin - pad, xmax = b.xmax + pad;
+  const double ymin = b.ymin - pad, ymax = b.ymax + pad;
+  const double dx = x2 - x1, dy = y2 - y1;
+  double tmin = 0.0, tmax = 1.0;
+  if (std::abs(dx) < 1e-9) {
+    if (x1 < xmin || x1 > xmax) return false;
+  } else {
+    double inv = 1.0 / dx;
+    double t1 = (xmin - x1) * inv, t2 = (xmax - x1) * inv;
+    if (t1 > t2) std::swap(t1, t2);
+    tmin = std::max(tmin, t1);
+    tmax = std::min(tmax, t2);
+    if (tmin > tmax) return false;
+  }
+  if (std::abs(dy) < 1e-9) {
+    if (y1 < ymin || y1 > ymax) return false;
+  } else {
+    double inv = 1.0 / dy;
+    double t1 = (ymin - y1) * inv, t2 = (ymax - y1) * inv;
+    if (t1 > t2) std::swap(t1, t2);
+    tmin = std::max(tmin, t1);
+    tmax = std::min(tmax, t2);
+    if (tmin > tmax) return false;
+  }
+  return true;
+}
+
+inline bool segment_hits_any_asteroid_cpp(const State& st, double x1, double y1, double x2, double y2) {
+  if (st.cenario != 1 || st.n_asteroids <= 1) return false;
+  for (int k = 1; k < st.n_asteroids; ++k) {
+    if (segment_hits_aabb_pad(x1, y1, x2, y2, st.asteroids[k].aabb, 4.0)) return true;
+  }
+  return false;
+}
+
+void extract_features_v4(const State& st, int team, float out[96]) {
+  std::memset(out, 0, sizeof(float) * 96);
+  extract_features_v3(st, team, out);
+
+  const Ship* own[3]; int no = 0;
+  const Ship* opp[3]; int ne = 0;
+  for (int i = 1; i <= 6; ++i) {
+    if (st.ships[i].team == team) own[no++] = &st.ships[i];
+    else opp[ne++] = &st.ships[i];
+  }
+  auto cmp = [](const Ship* a, const Ship* b) {
+    return (a->alive ? a->hp : -1.0) > (b->alive ? b->hp : -1.0);
+  };
+  std::sort(own, own + no, cmp);
+  std::sort(opp, opp + ne, cmp);
+
+  int pair_cnt = 0, blocked_los = 0;
+  for (int i = 0; i < no; ++i) {
+    if (!own[i]->alive) continue;
+    out[80 + i] = static_cast<float>(std::min(1.0, std::hypot(own[i]->prev_dx, own[i]->prev_dy) / 360.0));
+    int cnt = 0, clr = 0;
+    for (int j = 0; j < ne; ++j) {
+      if (!opp[j]->alive) continue;
+      const double bx = opp[j]->cloaked ? opp[j]->prev_x : opp[j]->x;
+      const double by = opp[j]->cloaked ? opp[j]->prev_y : opp[j]->y;
+      const bool hit = segment_hits_any_asteroid_cpp(st, own[i]->x, own[i]->y, bx, by);
+      cnt++; pair_cnt++;
+      if (hit) blocked_los++; else clr++;
+    }
+    out[86 + i] = cnt > 0 ? static_cast<float>(clr) / static_cast<float>(cnt) : 0.0f;
+  }
+  out[75] = pair_cnt > 0 ? static_cast<float>(blocked_los) / static_cast<float>(pair_cnt) : 0.0f;
+
+  for (int j = 0; j < ne; ++j) {
+    if (!opp[j]->alive) continue;
+    out[83 + j] = static_cast<float>(std::min(1.0, std::hypot(opp[j]->prev_dx, opp[j]->prev_dy) / 360.0));
+    const double bx = opp[j]->cloaked ? opp[j]->prev_x : opp[j]->x;
+    const double by = opp[j]->cloaked ? opp[j]->prev_y : opp[j]->y;
+    int cnt = 0, clr = 0;
+    for (int i = 0; i < no; ++i) {
+      if (!own[i]->alive) continue;
+      cnt++;
+      if (!segment_hits_any_asteroid_cpp(st, own[i]->x, own[i]->y, bx, by)) clr++;
+    }
+    out[89 + j] = cnt > 0 ? static_cast<float>(clr) / static_cast<float>(cnt) : 0.0f;
+  }
+
+  double own_bh = 1.0, opp_bh = 1.0;
+  if (st.cenario == 2 && st.has_bh) {
+    const double bx = (st.bh_aabb.xmin + st.bh_aabb.xmax) * 0.5;
+    const double by = (st.bh_aabb.ymin + st.bh_aabb.ymax) * 0.5;
+    for (int i = 0; i < no; ++i) if (own[i]->alive) own_bh = std::min(own_bh, std::hypot(own[i]->x - bx, own[i]->y - by) / 350.0);
+    for (int j = 0; j < ne; ++j) if (opp[j]->alive) {
+      const double ex = opp[j]->cloaked ? opp[j]->prev_x : opp[j]->x;
+      const double ey = opp[j]->cloaked ? opp[j]->prev_y : opp[j]->y;
+      opp_bh = std::min(opp_bh, std::hypot(ex - bx, ey - by) / 350.0);
+    }
+  }
+  out[92] = static_cast<float>(own_bh);
+  out[93] = static_cast<float>(opp_bh);
+
+  int own_kill = 0, opp_kill = 0;
+  for (int i = 0; i < no; ++i) {
+    if (!own[i]->alive || own[i]->hp > 300.0) continue;
+    for (int j = 0; j < ne; ++j) {
+      if (!opp[j]->alive || opp[j]->disabled) continue;
+      const double bx = opp[j]->cloaked ? opp[j]->prev_x : opp[j]->x;
+      const double by = opp[j]->cloaked ? opp[j]->prev_y : opp[j]->y;
+      if (!segment_hits_any_asteroid_cpp(st, own[i]->x, own[i]->y, bx, by)) { own_kill++; break; }
+    }
+  }
+  for (int j = 0; j < ne; ++j) {
+    if (!opp[j]->alive || opp[j]->hp > 300.0) continue;
+    const double bx = opp[j]->cloaked ? opp[j]->prev_x : opp[j]->x;
+    const double by = opp[j]->cloaked ? opp[j]->prev_y : opp[j]->y;
+    for (int i = 0; i < no; ++i) {
+      if (!own[i]->alive || own[i]->disabled) continue;
+      if (!segment_hits_any_asteroid_cpp(st, own[i]->x, own[i]->y, bx, by)) { opp_kill++; break; }
+    }
+  }
+  out[94] = static_cast<float>(own_kill) / 3.0f;
+  out[95] = static_cast<float>(opp_kill) / 3.0f;
+}
+
 double evaluate_state_cpp(const State& st, int team, const EvalWeights& w, const NnueNet& nn) {
   if (st.outcome == 1) return (team == 1) ? 10000.0 : -10000.0;
   if (st.outcome == 2) return (team == 2) ? 10000.0 : -10000.0;
@@ -889,7 +1091,11 @@ double evaluate_state_cpp(const State& st, int team, const EvalWeights& w, const
 
   if (nn.enabled && nn.blend > 0.0) {
     double nn_val = 0.0;
-    if (nn.sizes[0] == 80) {
+    if (nn.sizes[0] == 96) {
+      float feat96[96];
+      extract_features_v4(st, team, feat96);
+      nn_val = nn.forward(feat96) * 1600.0;
+    } else if (nn.sizes[0] == 80) {
       float feat80[80];
       extract_features_v3(st, team, feat80);
       nn_val = nn.forward(feat80) * 1600.0;

@@ -317,6 +317,17 @@ A barreira dos **2000+ Elo** foi ultrapassada rodando **100% em CPU** em ~1,3s/t
      - **Qualidade real do `V(s)` e bug de escala (`mean|V|`):** diagnóstico em 314 estados decisivos de 45 partidas de alto Elo provou que o **`V(s)` `H=2` HL-Gauss do `v6.5b` atingiu `77,1%` de acurácia de vencedor (MSE `0,6821`)**, superando `v5` (`75,5%`, `0,6845`) e `v3` (`71,0%`, `0,7906`), com o aluno `845k` preservando `76,4%` — mas com escala `mean|V| = 0,468` (**+38%** acima da `v5`), exigindo `as_value_blend ≈ 0,24`.
    - **Confirmação de 200 jogos inéditos (`500 ms`):** `v5` raiz + `v6.5b-fast (845k, blend=0,24)` vs `super-hybrid-v6` fechou em empate técnico (`88W-18D-94L`, `48,5%`, `-10 ± 48 Elo`, `C0: 52,2% | C1: 49,2% | C2: 43,9%`), mantendo **`super-hybrid-v6` (`v5`)** como campeão padrão até o próximo ciclo de treino sem o ruído `eps_mix`.
 
+## Ato 16 — Quebra de Barreira na CPU (`$0` GPU): Física C++17 **`5,31×` Mais Rápida** → **`+189 (±56) Elo`** em `500 ms`!
+
+1. **Descoberta de perfilamento:** em `500 ms`, o `super-hybrid-v6` fazia `9.397` simulações de física no Stage 1; cortar o Stage 1 para priorizar `H=2/H=3` perdeu **`-91 (±50) Elo`** em 200 jogos (`64W-21D-115L`), provando que o escalonamento de Elo de `500 ms → 2.000 ms` vinha majoritariamente do throughput de otimização contínua no Stage 1.
+2. **Gargalo oculto em `resolve_turn` (`thorvarium_native.cpp` + `thorvarium_py.cpp`):** o simulador recalculava `std::cos` e `std::sin` ~4.000 vezes por turno dentro dos loops de colisão nave-nave e projétil-nave, apesar da rotação de naves e projéteis ser constante o turno inteiro.
+3. **Otimização bit-a-bit idêntica:** pré-cálculo das caixas relativas rotacionadas (`ship_nave_rel`, `ship_centro_rel`, cache `ship_nave_cache`) + `cos/sin` pré-calculados por projétil + saída antecipada nos *post-turn ticks* vazios:
+   - `500 ms` saltou de **`9.397` → `49.909` simulações/turno (`5,31×` mais rápido!)**, com paridade bit-a-bit validada por `npm test` (15/15 em `0,98 s`).
+   - **Prova em 200 jogos espelhados inéditos (`500 ms` novo vs equivalente ao `500 ms` antigo):** **`141W – 17D – 42L` (`74,8% WR`) → `+189 (±56) Elo`** (`C0: 82,4%`, `C1: 72,0%`, `C2: 69,7%`, `p < 10⁻¹¹`), levando `super-hybrid-v6 @ 500 ms` para **`~2557 Elo`** (acima do antigo `2.000 ms`!).
+4. **Ablações complementares em 200 jogos (disciplina científica):**
+   - `WIDE_500 (pop=44, opp=16, top_k=10)`: `101W-11D-88L` (`+23 ± 49`, tendência positiva dentro da margem).
+   - `Geometry-NNUE v8` (`96` features com raycast real de asteroide, `models/nnue_v8.json`): `+12 ± 48` (`C0: 57,4%`, `C1: 57,6%`, mas `C2: 40,2%`); mantida como opt-in, preservando `NNUE v7` como padrão.
+
 ---
 
 ## Roteiro Sugerido para o Vídeo no YouTube

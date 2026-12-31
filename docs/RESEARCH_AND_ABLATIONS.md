@@ -247,3 +247,13 @@ Preparamos e validamos integralmente o pacote **`gpu_pack v5`** (testado em `--r
 3. **Colapso de candidatos (`1,52 / 4,00` únicos) na Fase 1A:** sem amostragem sem reposição, o `4×4` encolheu para `~1,5×1,5` e travou o aprendizado (`L_pi → 1,56` sem ganho de Elo).
 4. **Excesso de ruído uniforme (`eps_mix = 16–35%` + `ent_coef = 0,035`) na Fase 1B:** garantiu `4,00 / 4,00` únicos, mas borrou a política pura (`-114 ± 67 Elo` vs `v5-pure`, causando `-168 Elo` na comparação de seeds da raiz em `500 ms`). **Correção aplicada:** manter apenas a máscara `used_moves` sem reposição (`eps_mix = 0`, `ent_coef = 0,010`).
 5. **Escala maior do `V(s)` HL-Gauss (`mean|V| = 0,468` vs `0,339` da `v5`, `+38%`):** exige calibrar `as_value_blend ≈ 0,24` (em vez de `0,35`). Em confirmação de **200 jogos inéditos @ `500 ms`**, `v5` raiz + `v6.5b-fast (0,24)` empatou tecnicamente com `super-hybrid-v6` (`88W-18D-94L`, `48,5%`, `-10 ± 48 Elo`).
+
+---
+
+## 7. Aceleração de `5,31×` da Física C++ (`+189 Elo` em `500 ms` por `$0`) e Ablações de CPU
+
+- **Aceleração bit-a-bit em `resolve_turn` (`thorvarium_native.cpp` + `thorvarium_py.cpp`):** eliminar ~4.000 chamadas redundantes de `std::cos`/`std::sin` por turno via cache de AABB rotacionado por nave + `cos/sin` por projétil + *early-exit* em *post-turn ticks* vazios elevou `500 ms` de `9.397` → **`49.909` simulações/turno (`5,31×`)**. Em **200 jogos inéditos**, entregou **`141W–17D–42L` (`74,8%`, `+189 ± 56 Elo`, `p < 10⁻¹¹`)** (`C0: 82,4%`, `C1: 72,0%`, `C2: 69,7%`).
+- **Ablação negativa — `SH_FLAG_REAL_H2_H3` (cortar Stage 1 de `9.397 → 5.331` evals para fazer `1.180` evals `H=2/H=3`):** **`64W–21D–115L` (`37,3%`, `-91 ± 50 Elo`)** em 200 jogos → revertida. Prova que a qualidade da otimização contínua no Stage 1 domina o desempenho em `500 ms`.
+- **Ablações neutras (mantidas *opt-in*, `NNUE v7` preservada como padrão):**
+  - `WIDE_500 (pop=44, opp=16, top_k=10)`: `101W–11D–88L` (`53,3%`, `+23 ± 49` em 200g).
+  - `Geometry-NNUE v8` (`96` features com raycast real de asteroide + Buraco Negro + alvos `v6.5b + v5 + z`): `94W–19D–87L` (`51,7%`, `+12 ± 48` em 200g; forte em `C0 57,4%` e `C1 57,6%`, mas `40,2%` em `C2`).

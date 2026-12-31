@@ -1,9 +1,11 @@
 'use strict';
 
 const { ARENA, WEAPONS, segment_hits_asteroid, mulberry32 } = require('../../engine/js/index.js');
+const { get_black_hole_hit_aabb } = require('../../engine/js/geometry.js');
 
 const FEATURE_DIM = 44;
 const FEATURE_DIM_V3 = 80;
+const FEATURE_DIM_V4 = 96;
 
 /**
  * Extrai vetor de 44 features normalizadas e simétricas de perspectiva (team=2 é espelhado
@@ -222,6 +224,110 @@ function extract_state_features_v3(eng, team) {
 }
 
 /**
+ * Extrator v4 (96 features — Geometry-NNUE v8):
+ * Adiciona às 80 features v3:
+ *   80..82: velocidade recente das 3 naves próprias
+ *   83..85: velocidade recente das 3 naves inimigas
+ *   86..88: fração de linha de visão livre (sem asteroide) de cada nave própria para inimigos vivos
+ *   89..91: fração de linha de visão livre de cada nave inimiga para naves próprias vivas
+ *   92..93: distância mínima própria / inimiga ao Buraco Negro (1.0 fora do Cenário 2)
+ *   94..95: fração de naves próprias / inimigas com HP <= 300 expostas em linha de visão limpa
+ */
+function extract_state_features_v4(eng, team) {
+  const f = new Float32Array(FEATURE_DIM_V4);
+  f.set(extract_state_features_v3(eng, team), 0);
+
+  const own = [];
+  const opp = [];
+  for (const s of eng.ships.values()) {
+    if (s.team === team) own.push(s);
+    else opp.push(s);
+  }
+  own.sort((a, b) => (b.alive ? b.hp : -1) - (a.alive ? a.hp : -1));
+  opp.sort((a, b) => (b.alive ? b.hp : -1) - (a.alive ? a.hp : -1));
+
+  const is_ast = Boolean(eng.scenario && eng.scenario.cenario === 1);
+  const los_clear = (a, b, b_enemy) => {
+    const bx = b_enemy && b.cloaked ? b.prev_x : b.x;
+    const by = b_enemy && b.cloaked ? b.prev_y : b.y;
+    if (!is_ast) return true;
+    return !segment_hits_asteroid(a.x, a.y, bx, by, eng.scenario, 4);
+  };
+
+  for (let i = 0; i < 3; i += 1) {
+    const s = own[i];
+    if (s && s.alive) {
+      f[80 + i] = Math.min(1, Math.hypot(s.prev_dx || 0, s.prev_dy || 0) / 360);
+      let cnt = 0;
+      let clr = 0;
+      for (const e of opp) {
+        if (!e || !e.alive) continue;
+        cnt += 1;
+        if (los_clear(s, e, true)) clr += 1;
+      }
+      f[86 + i] = cnt > 0 ? clr / cnt : 0;
+    }
+    const e = opp[i];
+    if (e && e.alive) {
+      f[83 + i] = Math.min(1, Math.hypot(e.prev_dx || 0, e.prev_dy || 0) / 360);
+      let cnt = 0;
+      let clr = 0;
+      for (const o of own) {
+        if (!o || !o.alive) continue;
+        cnt += 1;
+        if (los_clear(o, e, true)) clr += 1;
+      }
+      f[89 + i] = cnt > 0 ? clr / cnt : 0;
+    }
+  }
+
+  let own_bh = 1.0;
+  let opp_bh = 1.0;
+  if (eng.scenario && eng.scenario.cenario === 2 && eng.scenario.black_hole) {
+    const aabb = get_black_hole_hit_aabb(eng.scenario.black_hole);
+    const bx = (aabb.xmin + aabb.xmax) * 0.5;
+    const by = (aabb.ymin + aabb.ymax) * 0.5;
+    for (const s of own) {
+      if (s && s.alive) own_bh = Math.min(own_bh, Math.hypot(s.x - bx, s.y - by) / 350);
+    }
+    for (const e of opp) {
+      if (e && e.alive) {
+        const ex = e.cloaked ? e.prev_x : e.x;
+        const ey = e.cloaked ? e.prev_y : e.y;
+        opp_bh = Math.min(opp_bh, Math.hypot(ex - bx, ey - by) / 350);
+      }
+    }
+  }
+  f[92] = own_bh;
+  f[93] = opp_bh;
+
+  let own_kill = 0;
+  let opp_kill = 0;
+  for (const s of own) {
+    if (!s || !s.alive || s.hp > 300) continue;
+    for (const e of opp) {
+      if (e && e.alive && !e.disabled && los_clear(s, e, true)) {
+        own_kill += 1;
+        break;
+      }
+    }
+  }
+  for (const e of opp) {
+    if (!e || !e.alive || e.hp > 300) continue;
+    for (const s of own) {
+      if (s && s.alive && !s.disabled && los_clear(s, e, true)) {
+        opp_kill += 1;
+        break;
+      }
+    }
+  }
+  f[94] = own_kill / 3;
+  f[95] = opp_kill / 3;
+
+  return f;
+}
+
+/**
  * MLP compacto em Float32Array puro (zero dependências externas).
  * Suporta inferência ultrarrápida (< 0.05 ms), flattening para OpenAI-ES e backprop + Adam para NNUE.
  */
@@ -414,7 +520,9 @@ class CompactMLP {
 module.exports = {
   FEATURE_DIM,
   FEATURE_DIM_V3,
+  FEATURE_DIM_V4,
   extract_state_features,
   extract_state_features_v3,
+  extract_state_features_v4,
   CompactMLP,
 };

@@ -20,6 +20,7 @@ static constexpr int32_t SH_FLAG_COORD_POLISH  = 1 << 3; // Stage-1 per-ship coo
 static constexpr int32_t SH_FLAG_NASH_COUNTER  = 1 << 4; // Stage-1 exact CFR+ Nash opp counter-search
 static constexpr int32_t SH_FLAG_FAST_H3       = 1 << 5; // Selective H=3 at >= 400ms on top active Nash pairs
 static constexpr int32_t SH_FLAG_NNUE_4X4      = 1 << 6; // NNUE-screened 4x4 Turn-2 Mini-Nash + selective H=3
+static constexpr int32_t SH_FLAG_WIDE_500      = 1 << 7; // Wider opp_pool (16) for 5.3x faster 500ms Stage-1 engine
 
 struct SuperHybridResult {
   std::vector<TeamPlan> plans;
@@ -65,6 +66,7 @@ inline SuperHybridResult run_super_hybrid_search(
   const bool use_nash_counter = (flags & SH_FLAG_NASH_COUNTER) != 0;
   const bool use_fast_h3 = (flags & SH_FLAG_FAST_H3) != 0;
   const bool use_nnue_4x4 = (flags & SH_FLAG_NNUE_4X4) != 0;
+  const bool use_wide_500 = (flags & SH_FLAG_WIDE_500) != 0;
 
   Rng rng(static_cast<uint32_t>(seed));
   const auto t0 = std::chrono::steady_clock::now();
@@ -93,7 +95,7 @@ inline SuperHybridResult run_super_hybrid_search(
     : (budget_ms >= 8000.0) ? 22
     : (budget_ms >= 4000.0) ? 18
     : (budget_ms >= 1100.0) ? 16
-    : (budget_ms >= 350.0) ? 12 : 9;
+    : (budget_ms >= 350.0) ? (use_wide_500 ? 16 : 12) : 9;
 
   const double net_cost_scale = (static_cast<double>(as_net.d_model) / 128.0) *
                                 (static_cast<double>(as_net.d_model) / 128.0) *
