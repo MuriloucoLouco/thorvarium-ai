@@ -40,7 +40,9 @@ class SwiGLUBlock(nn.Module):
 
 
 MODEL_PRESETS = {
-    # ~2.2M params — ideal para Kaggle 2xT4 / RTX local (Tier 1)
+    # ~780k params — aluno ultrarrápido (~0.18 ms/eval em CPU AVX2, mesma velocidade do v5!)
+    "fast": dict(d_model=128, n_heads=4, n_layers=4, q_dim=64),
+    # ~3.73M params — professor AlphaZero ideal para Kaggle / Modal L40S
     "small": dict(d_model=224, n_heads=7, n_layers=6),
     # ~7.5M params — ideal para Modal A100/L40S 12h (Tier 2)
     "medium": dict(d_model=320, n_heads=8, n_layers=8),
@@ -219,9 +221,11 @@ class ThorvariumV6Net(nn.Module):
 
         all_acts = []
         all_logp = []
-        temp_ladder = (0.0, 0.70, 1.05, 1.40, 1.75)
+        used_moves = torch.zeros((B, 3, self.move_bins), device=obs.device, dtype=torch.bool)
+        temp_ladder = (0.0, 0.55, 0.85, 1.15, 1.45, 1.75)
         for s_idx in range(k_samples):
             t_eff = temp * temp_ladder[min(s_idx, len(temp_ladder) - 1)] if s_idx > 0 else 0.0
+            div_ship = (s_idx - 1) % 3 if s_idx > 0 else -1
             ctx = torch.zeros_like(h[:, 0, :])
             acts_k = []
             lp_k_tot = torch.zeros(B, device=obs.device, dtype=torch.float32)
@@ -233,17 +237,22 @@ class ThorvariumV6Net(nn.Module):
                     at = tl.argmax(dim=-1)
                     aw = wl.argmax(dim=-1)
                     aa = al.argmax(dim=-1)
-                    dm, dt, dw, da = Categorical(logits=ml), Categorical(logits=tl), Categorical(logits=wl), Categorical(logits=al)
                 else:
-                    dm = Categorical(logits=ml / t_eff)
-                    dt = Categorical(logits=tl / t_eff)
-                    dw = Categorical(logits=wl / t_eff)
-                    da = Categorical(logits=al / t_eff)
-                    am, at, aw, aa = dm.sample(), dt.sample(), dw.sample(), da.sample()
-                    # Log-prob sempre sob a política real (temp=1.0)
-                    dm, dt, dw, da = Categorical(logits=ml), Categorical(logits=tl), Categorical(logits=wl), Categorical(logits=al)
+                    # Amostragem sem reposição na nave div_ship (garante K/K candidatos distintos sem ruído uniforme!)
+                    pm = F.softmax(ml / t_eff, dim=-1)
+                    if ship == div_ship:
+                        pm_masked = pm.masked_fill(used_moves[:, ship, :], 0.0)
+                        pm_sum = pm_masked.sum(dim=-1, keepdim=True)
+                        pm = torch.where(pm_sum > 1e-8, pm_masked / pm_sum.clamp(min=1e-8), pm)
+                    am = Categorical(probs=pm).sample()
+                    at = Categorical(logits=tl / t_eff).sample()
+                    aw = Categorical(logits=wl / t_eff).sample()
+                    aa = Categorical(logits=al / t_eff).sample()
+                # Log-prob sempre sob a política real (temp=1.0)
+                dm, dt, dw, da = Categorical(logits=ml), Categorical(logits=tl), Categorical(logits=wl), Categorical(logits=al)
                 lp_s = dm.log_prob(am) + dt.log_prob(at) + dw.log_prob(aw) + da.log_prob(aa)
                 lp_k_tot = lp_k_tot + lp_s * own_alive[:, ship]
+                used_moves[:, ship, :].scatter_(1, am.unsqueeze(-1), True)
                 acts_k.append(torch.stack([am, at, aw, aa], dim=-1))
                 if ship < 2:
                     ctx = ctx + self.coord_proj(self._embed_ship_action(am, at, aw, aa)) * own_alive[:, ship].unsqueeze(-1)

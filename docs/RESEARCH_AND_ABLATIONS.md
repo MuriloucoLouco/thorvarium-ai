@@ -231,3 +231,19 @@ Preparamos e validamos integralmente o pacote **`gpu_pack v5`** (testado em `--r
   1. Zerar `--expert-weight 0.0` (deixar Self-Play + Exploiters livres da busca atual);
   2. Reduzir o *reward shaping* de HP (4× menor, priorizando vitória/derrota para destravar sacrifícios de 2–3 turnos);
   3. Adicionar um *residual* contínuo `(Δx, Δy, Δtx, Δty)` inicializado em zero sobre os bins do `v5` (mira/posição livres) + co-evolução do loadout pela própria rede.
+
+---
+
+## 6. Ablações e Diagnósticos do Ciclo `AlphaZero v6` (`ThorvariumV6Net`)
+
+### 6.1 O que funcionou e foi validado
+- **Runtime C++17 AVX2 (`engine/native/v6_net_cpp.hpp`):** paridade numérica `< 1e-4` contra PyTorch (`value_diff = 2,98e-08`, `q_mat_diff = 1,79e-07`), `1,041 ms/eval` para `small` (`3,73M`) e **`0,282 ms/eval`** para `fast` (`845k`, `3,23 MB`).
+- **Destilação GPU (`gpu_pack/distill_v6_fast.py`):** em apenas `74 s` numa `L40S` (`140k` estados, 14 épocas), comprimiu `3,73M → 845k` preservando `kl_pi = 0,196` e `kl_hlv = 0,0264` (acurácia de previsão de vitória `77,1% → 76,4%`).
+- **Busca `H=2` seletiva (`vec_eval_pairs_h2`) + shaping reduzido 4×:** elevou a acurácia de previsão de vencedor do `V(s)` em 314 estados decisivos de alto Elo para **`77,1%` (MSE `0,6821`)**, acima de `v5` (`75,5%`, `0,6845`) e `v3` (`71,0%`, `0,7906`), com apenas `6,5M` env steps.
+
+### 6.2 Falhas e armadilhas diagnosticadas (para não repetir)
+1. **Latência 6,3× maior na CPU (`1,04 ms` vs `0,165 ms`):** jogar a rede `3,73M` crua na busca de `500 ms` cortou drasticamente a profundidade da árvore (`-23` vs `super-hybrid-v6`, `-76` vs `alphastar-h2` em 60g). **Solução:** sempre destilar para `fast` (`845k`) para busca em CPU.
+2. **Crítico Bilinear `Q(s, a1, a2)` sem física (`v6-qsearch`):** perdeu `-98 ± 66 Elo` contra `v5-pure` — não substitui simulação física exata na inferência.
+3. **Colapso de candidatos (`1,52 / 4,00` únicos) na Fase 1A:** sem amostragem sem reposição, o `4×4` encolheu para `~1,5×1,5` e travou o aprendizado (`L_pi → 1,56` sem ganho de Elo).
+4. **Excesso de ruído uniforme (`eps_mix = 16–35%` + `ent_coef = 0,035`) na Fase 1B:** garantiu `4,00 / 4,00` únicos, mas borrou a política pura (`-114 ± 67 Elo` vs `v5-pure`, causando `-168 Elo` na comparação de seeds da raiz em `500 ms`). **Correção aplicada:** manter apenas a máscara `used_moves` sem reposição (`eps_mix = 0`, `ent_coef = 0,010`).
+5. **Escala maior do `V(s)` HL-Gauss (`mean|V| = 0,468` vs `0,339` da `v5`, `+38%`):** exige calibrar `as_value_blend ≈ 0,24` (em vez de `0,35`). Em confirmação de **200 jogos inéditos @ `500 ms`**, `v5` raiz + `v6.5b-fast (0,24)` empatou tecnicamente com `super-hybrid-v6` (`88W-18D-94L`, `48,5%`, `-10 ± 48 Elo`).

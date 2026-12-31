@@ -1173,6 +1173,7 @@ inline void combine_moves(const TeamPlan& t1, const TeamPlan& t2, Move out[7]) {
 } // namespace thor
 
 #include "alphastar_cpp.hpp"
+#include "v6_net_cpp.hpp"
 #include "sm_mcts.hpp"
 #include "super_hybrid.hpp"
 
@@ -3037,6 +3038,307 @@ static napi_value napi_run_super_hybrid_alphastar(napi_env env, napi_callback_in
   return out_obj;
 }
 
+// v6Forward(stateF64, v6WeightsF32, v6CfgI32, team)
+static napi_value napi_v6_forward(napi_env env, napi_callback_info info) {
+  size_t argc = 4;
+  napi_value args[4];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  double* st_ptr = nullptr; size_t st_len = 0;
+  float* w_ptr = nullptr; size_t w_len = 0;
+  int32_t* cfg_ptr = nullptr; size_t cfg_len = 0;
+  int32_t team = 1;
+  if (!get_f64_ptr(env, args[0], &st_ptr, &st_len) ||
+      !get_f32_ptr(env, args[1], &w_ptr, &w_len) ||
+      !get_i32_ptr(env, args[2], &cfg_ptr, &cfg_len) || cfg_len < 6) {
+    napi_throw_type_error(env, nullptr, "Invalid arguments in v6Forward");
+    return nullptr;
+  }
+  napi_get_value_int32(env, args[3], &team);
+
+  const thor::V6NetCPP net = thor::V6NetCPP::from_weights(
+      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], cfg_ptr[5]);
+  if (!net.enabled) {
+    napi_throw_error(env, nullptr, "Invalid V6NetCPP weights or config");
+    return nullptr;
+  }
+  const thor::State st = thor::unpack_state(st_ptr, st_len);
+  thor::V6NetCPP::Output out{};
+  net.forward_state(st, team, out, true);
+
+  napi_value obj;
+  napi_create_object(env, &obj);
+  auto mk_f32 = [&](const float* src, size_t n) {
+    napi_value ab, ta;
+    void* dst = nullptr;
+    napi_create_arraybuffer(env, n * sizeof(float), &dst, &ab);
+    napi_create_typedarray(env, napi_float32_array, n, ab, 0, &ta);
+    std::memcpy(dst, src, n * sizeof(float));
+    return ta;
+  };
+  napi_set_named_property(env, obj, "move_logits", mk_f32(out.move_logits, 3 * thor::V6NetCPP::MOVE_BINS));
+  napi_set_named_property(env, obj, "tgt_logits", mk_f32(out.tgt_logits, 9));
+  napi_set_named_property(env, obj, "wep_logits", mk_f32(out.wep_logits, 6));
+  napi_set_named_property(env, obj, "aim_logits", mk_f32(out.aim_logits, 27));
+  napi_set_named_property(env, obj, "own_h", mk_f32(out.own_h, 3 * net.d_model));
+  napi_set_named_property(env, obj, "pooled", mk_f32(out.pooled, net.d_model));
+  napi_value val_v;
+  napi_create_double(env, static_cast<double>(out.value), &val_v);
+  napi_set_named_property(env, obj, "value", val_v);
+
+  napi_value oa, ea;
+  napi_create_array_with_length(env, 3, &oa);
+  napi_create_array_with_length(env, 3, &ea);
+  for (int k = 0; k < 3; ++k) {
+    napi_value b1, b2;
+    napi_get_boolean(env, out.own_alive[k], &b1);
+    napi_get_boolean(env, out.enemy_alive[k], &b2);
+    napi_set_element(env, oa, k, b1);
+    napi_set_element(env, ea, k, b2);
+  }
+  napi_set_named_property(env, obj, "own_alive", oa);
+  napi_set_named_property(env, obj, "enemy_alive", ea);
+  return obj;
+}
+
+// v6SampleK(stateF64, v6WeightsF32, v6CfgI32, team, k, temp, seed)
+static napi_value napi_v6_sample_k(napi_env env, napi_callback_info info) {
+  size_t argc = 7;
+  napi_value args[7];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  double* st_ptr = nullptr; size_t st_len = 0;
+  float* w_ptr = nullptr; size_t w_len = 0;
+  int32_t* cfg_ptr = nullptr; size_t cfg_len = 0;
+  int32_t team = 1, k_samples = 4, seed = 1;
+  double temp = 1.0;
+  if (!get_f64_ptr(env, args[0], &st_ptr, &st_len) ||
+      !get_f32_ptr(env, args[1], &w_ptr, &w_len) ||
+      !get_i32_ptr(env, args[2], &cfg_ptr, &cfg_len) || cfg_len < 6) {
+    napi_throw_type_error(env, nullptr, "Invalid arguments in v6SampleK");
+    return nullptr;
+  }
+  napi_get_value_int32(env, args[3], &team);
+  napi_get_value_int32(env, args[4], &k_samples);
+  napi_get_value_double(env, args[5], &temp);
+  napi_get_value_int32(env, args[6], &seed);
+  k_samples = std::max(1, std::min(32, k_samples));
+
+  const thor::V6NetCPP net = thor::V6NetCPP::from_weights(
+      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], cfg_ptr[5]);
+  if (!net.enabled) {
+    napi_throw_error(env, nullptr, "Invalid V6NetCPP weights or config");
+    return nullptr;
+  }
+  const thor::State st = thor::unpack_state(st_ptr, st_len);
+  thor::V6NetCPP::Output out{};
+  net.forward_state(st, team, out, true);
+
+  thor::Rng rng(static_cast<uint32_t>(seed));
+  static constexpr double TEMP_LADDER[5] = {0.0, 0.70, 1.05, 1.40, 1.75};
+
+  napi_value plans_ab, plans_ta, acts_ab, acts_ta, pool_ab, pool_ta;
+  void *plans_data = nullptr, *acts_data = nullptr, *pool_data = nullptr;
+  napi_create_arraybuffer(env, k_samples * 21 * sizeof(double), &plans_data, &plans_ab);
+  napi_create_typedarray(env, napi_float64_array, k_samples * 21, plans_ab, 0, &plans_ta);
+  napi_create_arraybuffer(env, k_samples * 12 * sizeof(int32_t), &acts_data, &acts_ab);
+  napi_create_typedarray(env, napi_int32_array, k_samples * 12, acts_ab, 0, &acts_ta);
+  napi_create_arraybuffer(env, net.d_model * sizeof(float), &pool_data, &pool_ab);
+  napi_create_typedarray(env, napi_float32_array, net.d_model, pool_ab, 0, &pool_ta);
+  std::memcpy(pool_data, out.pooled, net.d_model * sizeof(float));
+
+  double* plans_out = static_cast<double*>(plans_data);
+  int32_t* acts_out = static_cast<int32_t*>(acts_data);
+  for (int i = 0; i < k_samples; ++i) {
+    const double t_eff = (i == 0) ? 0.0 : (temp * TEMP_LADDER[std::min(i, 4)]);
+    int acts[3][4];
+    net.sample_action_ar(out, t_eff, (t_eff > 1e-4) ? &rng : nullptr, acts);
+    for (int s = 0; s < 3; ++s) {
+      for (int c = 0; c < 4; ++c) acts_out[i * 12 + s * 4 + c] = acts[s][c];
+    }
+    const thor::TeamPlan tp = thor::V6NetCPP::actions_to_plan(st, team, acts);
+    thor::pack_team_plan(tp, plans_out + i * 21);
+  }
+
+  napi_value obj, val_v;
+  napi_create_object(env, &obj);
+  napi_create_double(env, static_cast<double>(out.value), &val_v);
+  napi_set_named_property(env, obj, "plans", plans_ta);
+  napi_set_named_property(env, obj, "actions", acts_ta);
+  napi_set_named_property(env, obj, "pooled", pool_ta);
+  napi_set_named_property(env, obj, "value", val_v);
+  return obj;
+}
+
+// v6PredictQMatrix(v6WeightsF32, v6CfgI32, pooledF32, myActionsI32, K, oppActionsI32, M)
+static napi_value napi_v6_predict_q_matrix(napi_env env, napi_callback_info info) {
+  size_t argc = 7;
+  napi_value args[7];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  float* w_ptr = nullptr; size_t w_len = 0;
+  int32_t* cfg_ptr = nullptr; size_t cfg_len = 0;
+  float* pool_ptr = nullptr; size_t pool_len = 0;
+  int32_t* my_ptr = nullptr; size_t my_len = 0;
+  int32_t* opp_ptr = nullptr; size_t opp_len = 0;
+  int32_t K = 0, M = 0;
+  if (!get_f32_ptr(env, args[0], &w_ptr, &w_len) ||
+      !get_i32_ptr(env, args[1], &cfg_ptr, &cfg_len) || cfg_len < 6 ||
+      !get_f32_ptr(env, args[2], &pool_ptr, &pool_len) ||
+      !get_i32_ptr(env, args[3], &my_ptr, &my_len) ||
+      !get_i32_ptr(env, args[5], &opp_ptr, &opp_len)) {
+    napi_throw_type_error(env, nullptr, "Invalid arguments in v6PredictQMatrix");
+    return nullptr;
+  }
+  napi_get_value_int32(env, args[4], &K);
+  napi_get_value_int32(env, args[6], &M);
+
+  const thor::V6NetCPP net = thor::V6NetCPP::from_weights(
+      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], cfg_ptr[5]);
+  if (!net.enabled || K <= 0 || M <= 0 || pool_len < static_cast<size_t>(net.d_model) ||
+      my_len < static_cast<size_t>(K * 12) || opp_len < static_cast<size_t>(M * 12)) {
+    napi_throw_error(env, nullptr, "Invalid dimensions in v6PredictQMatrix");
+    return nullptr;
+  }
+
+  napi_value q_ab, q_ta;
+  void* q_data = nullptr;
+  napi_create_arraybuffer(env, K * M * sizeof(float), &q_data, &q_ab);
+  napi_create_typedarray(env, napi_float32_array, K * M, q_ab, 0, &q_ta);
+  net.predict_q_matrix(pool_ptr, my_ptr, K, opp_ptr, M, static_cast<float*>(q_data));
+  return q_ta;
+}
+
+// runSuperHybridV6(stateF64, seedsMyF64, seedsOppF64, weightsF64, nnSizesI32, nnParamsF32, nnBlend,
+//                  v6WeightsF32, v6CfgI32, as2WeightsF32, ensBlend, asValueBlend, h2Weight,
+//                  team, budgetMs, seed, popSize, topK, threads, flags)
+static napi_value napi_run_super_hybrid_v6(napi_env env, napi_callback_info info) {
+  size_t argc = 20;
+  napi_value args[20];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  double *st_ptr = nullptr, *my_ptr = nullptr, *opp_ptr = nullptr, *w_ptr = nullptr;
+  size_t st_len = 0, my_len = 0, opp_len = 0, w_len = 0;
+  int32_t *nn_sizes_ptr = nullptr, *cfg_ptr = nullptr;
+  size_t nn_sizes_len = 0, cfg_len = 0;
+  float *nn_params_ptr = nullptr, *v6_ptr = nullptr, *as2_ptr = nullptr;
+  size_t nn_params_len = 0, v6_len = 0, as2_len = 0;
+  double nn_blend = 0.0, ens_blend = 0.0, as_value_blend = 0.45, h2_weight = 0.32, budget_ms = 500.0;
+  int32_t team = 1, seed = 1, pop_size = 28, top_k = 8, threads = 1, flags = 0;
+
+  if (!get_f64_ptr(env, args[0], &st_ptr, &st_len) ||
+      !get_f64_ptr(env, args[1], &my_ptr, &my_len) ||
+      !get_f64_ptr(env, args[2], &opp_ptr, &opp_len) ||
+      !get_f64_ptr(env, args[3], &w_ptr, &w_len) ||
+      !get_f32_ptr(env, args[7], &v6_ptr, &v6_len) ||
+      !get_i32_ptr(env, args[8], &cfg_ptr, &cfg_len) || cfg_len < 6) {
+    napi_throw_type_error(env, nullptr, "Invalid buffers in runSuperHybridV6");
+    return nullptr;
+  }
+
+  napi_get_value_double(env, args[6], &nn_blend);
+  thor::NnueNet nn{};
+  if (nn_blend > 0.0 && get_i32_ptr(env, args[4], &nn_sizes_ptr, &nn_sizes_len) &&
+      get_f32_ptr(env, args[5], &nn_params_ptr, &nn_params_len) && nn_sizes_len >= 2 && nn_params_len > 0) {
+    nn.enabled = true;
+    nn.n_layers = static_cast<int>(nn_sizes_len) - 1;
+    for (size_t i = 0; i < nn_sizes_len && i < 5; ++i) nn.sizes[i] = nn_sizes_ptr[i];
+    nn.params = nn_params_ptr;
+    nn.total_params = static_cast<int>(nn_params_len);
+    nn.blend = nn_blend;
+  }
+
+  thor::AlphaStarNetCPP as_net2{};
+  if (get_f32_ptr(env, args[9], &as2_ptr, &as2_len) && as2_len >= thor::AlphaStarNetCPP::EXPECTED_LEN) {
+    as_net2 = thor::AlphaStarNetCPP::from_weights(as2_ptr, as2_len);
+  }
+  napi_get_value_double(env, args[10], &ens_blend);
+  napi_get_value_double(env, args[11], &as_value_blend);
+  napi_get_value_double(env, args[12], &h2_weight);
+  napi_get_value_int32(env, args[13], &team);
+  napi_get_value_double(env, args[14], &budget_ms);
+  napi_get_value_int32(env, args[15], &seed);
+  napi_get_value_int32(env, args[16], &pop_size);
+  napi_get_value_int32(env, args[17], &top_k);
+  napi_get_value_int32(env, args[18], &threads);
+  napi_get_value_int32(env, args[19], &flags);
+  threads = std::max(1, std::min(16, threads));
+
+  const thor::V6NetCPP v6_net = thor::V6NetCPP::from_weights(
+      v6_ptr, v6_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], cfg_ptr[5]);
+  if (!v6_net.enabled) {
+    napi_throw_error(env, nullptr, "Invalid V6NetCPP weights or config in runSuperHybridV6");
+    return nullptr;
+  }
+
+  const int enemy_team = (team == 1) ? 2 : 1;
+  const thor::State base_st = thor::unpack_state(st_ptr, st_len);
+  const thor::EvalWeights w = {
+    w_ptr[0], w_ptr[1], w_ptr[2], w_ptr[3], w_ptr[4],
+    w_ptr[5], w_ptr[6], w_ptr[7], w_ptr[8], w_ptr[9]
+  };
+
+  const int n_my_seeds = static_cast<int>(my_len / 21);
+  const int n_opp_seeds = static_cast<int>(opp_len / 21);
+  std::vector<thor::TeamPlan> my_seeds, opp_pool;
+  for (int i = 0; i < n_my_seeds; ++i) {
+    auto p = thor::unpack_team_plan(my_ptr + i * 21, team);
+    thor::sanitize_team_plan(base_st, team, p);
+    my_seeds.push_back(p);
+  }
+  for (int i = 0; i < n_opp_seeds; ++i) {
+    auto p = thor::unpack_team_plan(opp_ptr + i * 21, enemy_team);
+    thor::sanitize_team_plan(base_st, enemy_team, p);
+    opp_pool.push_back(p);
+  }
+
+  auto res = thor::run_super_hybrid_search(
+      base_st, team, my_seeds, opp_pool, v6_net, as_net2, ens_blend,
+      as_value_blend, h2_weight, budget_ms, seed, pop_size, top_k, threads, flags,
+      [&](const thor::State& s) { return thor::evaluate_state_cpp(s, team, w, nn); },
+      [&](thor::State& s, const thor::Move combined[7]) { thor::resolve_turn(s, combined); },
+      [&](const thor::State& s, int tm, thor::TeamPlan& p) { thor::sanitize_team_plan(s, tm, p); },
+      [&](const thor::TeamPlan& p1, const thor::TeamPlan& p2, thor::Move out[7]) { thor::combine_moves(p1, p2, out); },
+      [&](const thor::State& s, int tm, const thor::TeamPlan& p, double sp, double sa, thor::Rng& r) {
+        return thor::mutate_plan(s, tm, p, sp, sa, r);
+      },
+      [&](const thor::TeamPlan& p1, const thor::TeamPlan& p2, thor::Rng& r) {
+        return thor::crossover_plan(p1, p2, r);
+      });
+
+  napi_value out_obj;
+  napi_create_object(env, &out_obj);
+
+  napi_value plans_ab, plans_ta;
+  void* plans_data = nullptr;
+  napi_create_arraybuffer(env, res.top_k * 21 * sizeof(double), &plans_data, &plans_ab);
+  napi_create_typedarray(env, napi_float64_array, res.top_k * 21, plans_ab, 0, &plans_ta);
+  double* plans_out = static_cast<double*>(plans_data);
+  for (int i = 0; i < res.top_k; ++i) {
+    thor::pack_team_plan(res.plans[i], plans_out + i * 21);
+  }
+
+  napi_value mat_ab, mat_ta;
+  void* mat_data = nullptr;
+  napi_create_arraybuffer(env, res.top_k * res.top_m * sizeof(double), &mat_data, &mat_ab);
+  napi_create_typedarray(env, napi_float64_array, res.top_k * res.top_m, mat_ab, 0, &mat_ta);
+  std::memcpy(mat_data, res.matrix.data(), sizeof(double) * res.top_k * res.top_m);
+
+  napi_value v_k, v_m, v_evals, v_as_evals;
+  napi_create_int32(env, res.top_k, &v_k);
+  napi_create_int32(env, res.top_m, &v_m);
+  napi_create_int32(env, res.evals, &v_evals);
+  napi_create_int32(env, res.as_evals, &v_as_evals);
+
+  napi_set_named_property(env, out_obj, "plans", plans_ta);
+  napi_set_named_property(env, out_obj, "matrix", mat_ta);
+  napi_set_named_property(env, out_obj, "topK", v_k);
+  napi_set_named_property(env, out_obj, "topM", v_m);
+  napi_set_named_property(env, out_obj, "evals", v_evals);
+  napi_set_named_property(env, out_obj, "asEvals", v_as_evals);
+  return out_obj;
+}
+
 static napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor props[] = {
     {"simulateTurn", nullptr, napi_simulate_turn, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -3044,9 +3346,13 @@ static napi_value Init(napi_env env, napi_value exports) {
     {"runDoubleOracleH2", nullptr, napi_run_double_oracle_h2, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"runDoubleOracleAlphaStar", nullptr, napi_run_double_oracle_alphastar, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"runSuperHybridAlphaStar", nullptr, napi_run_super_hybrid_alphastar, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"runSuperHybridV6", nullptr, napi_run_super_hybrid_v6, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"runSmMctsAlphaStar", nullptr, napi_run_sm_mcts_alphastar, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"testRmPlusMatrix", nullptr, napi_test_rm_plus_matrix, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"alphastarForward", nullptr, napi_alphastar_forward, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"v6Forward", nullptr, napi_v6_forward, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"v6SampleK", nullptr, napi_v6_sample_k, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"v6PredictQMatrix", nullptr, napi_v6_predict_q_matrix, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"evalMatrix", nullptr, napi_eval_matrix, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"runSmMcts", nullptr, napi_run_sm_mcts, nullptr, nullptr, nullptr, napi_default, nullptr},
   };

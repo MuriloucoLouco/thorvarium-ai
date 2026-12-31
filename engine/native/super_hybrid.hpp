@@ -30,14 +30,14 @@ struct SuperHybridResult {
   int as_evals = 0;
 };
 
-template <typename EvalFn, typename ResolveFn, typename SanitizeFn, typename CombineFn, typename MutateFn, typename CrossoverFn>
+template <typename NetT, typename Net2T, typename EvalFn, typename ResolveFn, typename SanitizeFn, typename CombineFn, typename MutateFn, typename CrossoverFn>
 inline SuperHybridResult run_super_hybrid_search(
     const State& base_st,
     int team,
     const std::vector<TeamPlan>& my_seeds,
     std::vector<TeamPlan> opp_pool,
-    const AlphaStarNetCPP& as_net,
-    const AlphaStarNetCPP& as_net2,
+    const NetT& as_net,
+    const Net2T& as_net2,
     double ens_blend,
     double as_value_blend,
     double h2_weight,
@@ -333,11 +333,13 @@ inline SuperHybridResult run_super_hybrid_search(
     return val;
   };
 
-  auto decode_t2_greedy = [&](const State& s, int tm, const AlphaStarNetCPP::Output& net_out, Rng& lrng) -> TeamPlan {
+  using NetOut = typename NetT::Output;
+  using Net2Out = typename Net2T::Output;
+  auto decode_t2_greedy = [&](const State& s, int tm, const NetOut& net_out, Rng& lrng) -> TeamPlan {
     if (use_ar_t2 && as_net.use_coord) {
       return as_net.decode_plan_ar(s, tm, net_out, 0.0f, &lrng);
     }
-    return AlphaStarNetCPP::decode_greedy(s, tm, net_out);
+    return NetT::decode_greedy(s, tm, net_out);
   };
 
   // Stage 2A: Exact Turn-1 Physics + Neural V(sim1)
@@ -348,8 +350,8 @@ inline SuperHybridResult run_super_hybrid_search(
   const double hard_deadline = budget_ms * 0.96;
 
   std::vector<State> sim1_cache(total_cells);
-  std::vector<AlphaStarNetCPP::Output> out1_my_cache(total_cells);
-  std::vector<AlphaStarNetCPP::Output> out1_opp_cache(total_cells);
+  std::vector<NetOut> out1_my_cache(total_cells);
+  std::vector<NetOut> out1_opp_cache(total_cells);
   std::vector<uint8_t> out1_valid(total_cells, 0);
   std::vector<double> score1_cache(total_cells, 0.0);
   std::vector<uint8_t> sim1_terminal(total_cells, 0);
@@ -387,7 +389,7 @@ inline SuperHybridResult run_super_hybrid_search(
 
     double v1_as = 0.5 * (static_cast<double>(out1_my_cache[idx].value) - static_cast<double>(out1_opp_cache[idx].value)) * 1800.0;
     if (use_ens_val) {
-      AlphaStarNetCPP::Output e_my{}, e_opp{};
+      Net2Out e_my{}, e_opp{};
       as_net2.forward_state_pair(sim1, team, e_my, enemy_team, e_opp, false);
       as_evals += 2;
       const double v1_as2 = 0.5 * (static_cast<double>(e_my.value) - static_cast<double>(e_opp.value)) * 1800.0;
@@ -456,8 +458,8 @@ inline SuperHybridResult run_super_hybrid_search(
 
       const State& sim1 = sim1_cache[idx];
       const double score1 = score1_cache[idx];
-      const AlphaStarNetCPP::Output& out1_my = out1_my_cache[idx];
-      const AlphaStarNetCPP::Output& out1_opp = out1_opp_cache[idx];
+      const NetOut& out1_my = out1_my_cache[idx];
+      const NetOut& out1_opp = out1_opp_cache[idx];
 
       // Step A: NNUE-Screened 4x4 Turn-2 Mini-Nash + Selective Transformer & H=3 Refinement
       if (use_nnue_4x4 && budget_ms >= 350.0 && now_ms < budget_ms * 0.87) {
@@ -519,8 +521,8 @@ inline SuperHybridResult run_super_hybrid_search(
         // 3) Run Transformer forward ONLY on top <= 3 non-terminal cells + exact delta calibration
         const int n_refine = std::min(3, n_cands);
         uint8_t refined[4][4] = {};
-        AlphaStarNetCPP::Output out2_my_arr[4][4];
-        AlphaStarNetCPP::Output out2_opp_arr[4][4];
+        NetOut out2_my_arr[4][4];
+        NetOut out2_opp_arr[4][4];
         double ref_delta_sum = 0.0;
         int ref_cnt = 0;
         for (int ci = 0; ci < n_refine; ++ci) {
@@ -568,7 +570,7 @@ inline SuperHybridResult run_super_hybrid_search(
             if (sim3.outcome != 0) {
               s3 = (sim3.outcome == 3) ? 0.0 : ((sim3.outcome == team) ? 10000.0 : -10000.0);
             } else {
-              AlphaStarNetCPP::Output out3_my{}, out3_opp{};
+              NetOut out3_my{}, out3_opp{};
               as_net.forward_state_pair(sim3, team, out3_my, enemy_team, out3_opp, false);
               as_evals += 2;
               const double v3_as = 0.5 * (static_cast<double>(out3_my.value) - static_cast<double>(out3_opp.value)) * 1800.0;
@@ -613,8 +615,8 @@ inline SuperHybridResult run_super_hybrid_search(
       Move combined[7];
       double sub_mat[4][4];
       State sim2_arr[4][4];
-      AlphaStarNetCPP::Output out2_my_arr[4][4];
-      AlphaStarNetCPP::Output out2_opp_arr[4][4];
+      NetOut out2_my_arr[4][4];
+      NetOut out2_opp_arr[4][4];
       uint8_t sim2_nonterm[4][4] = {};
 
       for (int a = 0; a < R; ++a) {
@@ -628,12 +630,12 @@ inline SuperHybridResult run_super_hybrid_search(
           if (sim2.outcome != 0) {
             sub_mat[a][b] = (sim2.outcome == 3) ? 0.0 : ((sim2.outcome == team) ? 10000.0 : -10000.0);
           } else {
-            AlphaStarNetCPP::Output out2_my{}, out2_opp{};
+            NetOut out2_my{}, out2_opp{};
             as_net.forward_state_pair(sim2, team, out2_my, enemy_team, out2_opp, do_h3);
             as_evals += 2;
             double v2_as = 0.5 * (static_cast<double>(out2_my.value) - static_cast<double>(out2_opp.value)) * 1800.0;
             if (use_ens_val && (a == 0 && b == 0)) {
-              AlphaStarNetCPP::Output e2_my{}, e2_opp{};
+              Net2Out e2_my{}, e2_opp{};
               as_net2.forward_state_pair(sim2, team, e2_my, enemy_team, e2_opp, false);
               as_evals += 2;
               const double v2_as2 = 0.5 * (static_cast<double>(e2_my.value) - static_cast<double>(e2_opp.value)) * 1800.0;
@@ -685,7 +687,7 @@ inline SuperHybridResult run_super_hybrid_search(
             if (sim3.outcome != 0) {
               s3 = (sim3.outcome == 3) ? 0.0 : ((sim3.outcome == team) ? 10000.0 : -10000.0);
             } else {
-              AlphaStarNetCPP::Output out3_my{}, out3_opp{};
+              NetOut out3_my{}, out3_opp{};
               as_net.forward_state_pair(sim3, team, out3_my, enemy_team, out3_opp, do_h4);
               as_evals += 2;
               const double v3_as = 0.5 * (static_cast<double>(out3_my.value) - static_cast<double>(out3_opp.value)) * 1800.0;
@@ -704,7 +706,7 @@ inline SuperHybridResult run_super_hybrid_search(
                 if (sim4.outcome != 0) {
                   s4 = (sim4.outcome == 3) ? 0.0 : ((sim4.outcome == team) ? 10000.0 : -10000.0);
                 } else {
-                  AlphaStarNetCPP::Output out4_my{}, out4_opp{};
+                  NetOut out4_my{}, out4_opp{};
                   as_net.forward_state_pair(sim4, team, out4_my, enemy_team, out4_opp, false);
                   as_evals += 2;
                   const double v4_as = 0.5 * (static_cast<double>(out4_my.value) - static_cast<double>(out4_opp.value)) * 1800.0;

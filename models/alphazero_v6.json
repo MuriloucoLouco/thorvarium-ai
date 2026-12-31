@@ -1,0 +1,704 @@
+{
+  "version": 6,
+  "preset": "small",
+  "d_model": 224,
+  "n_heads": 7,
+  "n_layers": 6,
+  "value_bins": 51,
+  "q_dim": 96,
+  "iter": 5109,
+  "total_env_steps": 6526976,
+  "total_search_evals": 114810880,
+  "params": 3721327,
+  "bin_file": "alphazero_v6.bin",
+  "tensors": {
+    "slot_emb": {
+      "offset": 0,
+      "shape": [
+        1,
+        12,
+        224
+      ],
+      "len": 2688
+    },
+    "in_proj.0.weight": {
+      "offset": 2688,
+      "shape": [
+        224,
+        20
+      ],
+      "len": 4480
+    },
+    "in_proj.0.bias": {
+      "offset": 7168,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "in_proj.1.weight": {
+      "offset": 7392,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.0.norm1.weight": {
+      "offset": 7616,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.0.attn.in_proj_weight": {
+      "offset": 7840,
+      "shape": [
+        672,
+        224
+      ],
+      "len": 150528
+    },
+    "blocks.0.attn.in_proj_bias": {
+      "offset": 158368,
+      "shape": [
+        672
+      ],
+      "len": 672
+    },
+    "blocks.0.attn.out_proj.weight": {
+      "offset": 159040,
+      "shape": [
+        224,
+        224
+      ],
+      "len": 50176
+    },
+    "blocks.0.attn.out_proj.bias": {
+      "offset": 209216,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.0.norm2.weight": {
+      "offset": 209440,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.0.w_gate.weight": {
+      "offset": 209664,
+      "shape": [
+        576,
+        224
+      ],
+      "len": 129024
+    },
+    "blocks.0.w_up.weight": {
+      "offset": 338688,
+      "shape": [
+        576,
+        224
+      ],
+      "len": 129024
+    },
+    "blocks.0.w_down.weight": {
+      "offset": 467712,
+      "shape": [
+        224,
+        576
+      ],
+      "len": 129024
+    },
+    "blocks.1.norm1.weight": {
+      "offset": 596736,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.1.attn.in_proj_weight": {
+      "offset": 596960,
+      "shape": [
+        672,
+        224
+      ],
+      "len": 150528
+    },
+    "blocks.1.attn.in_proj_bias": {
+      "offset": 747488,
+      "shape": [
+        672
+      ],
+      "len": 672
+    },
+    "blocks.1.attn.out_proj.weight": {
+      "offset": 748160,
+      "shape": [
+        224,
+        224
+      ],
+      "len": 50176
+    },
+    "blocks.1.attn.out_proj.bias": {
+      "offset": 798336,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.1.norm2.weight": {
+      "offset": 798560,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.1.w_gate.weight": {
+      "offset": 798784,
+      "shape": [
+        576,
+        224
+      ],
+      "len": 129024
+    },
+    "blocks.1.w_up.weight": {
+      "offset": 927808,
+      "shape": [
+        576,
+        224
+      ],
+      "len": 129024
+    },
+    "blocks.1.w_down.weight": {
+      "offset": 1056832,
+      "shape": [
+        224,
+        576
+      ],
+      "len": 129024
+    },
+    "blocks.2.norm1.weight": {
+      "offset": 1185856,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.2.attn.in_proj_weight": {
+      "offset": 1186080,
+      "shape": [
+        672,
+        224
+      ],
+      "len": 150528
+    },
+    "blocks.2.attn.in_proj_bias": {
+      "offset": 1336608,
+      "shape": [
+        672
+      ],
+      "len": 672
+    },
+    "blocks.2.attn.out_proj.weight": {
+      "offset": 1337280,
+      "shape": [
+        224,
+        224
+      ],
+      "len": 50176
+    },
+    "blocks.2.attn.out_proj.bias": {
+      "offset": 1387456,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.2.norm2.weight": {
+      "offset": 1387680,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.2.w_gate.weight": {
+      "offset": 1387904,
+      "shape": [
+        576,
+        224
+      ],
+      "len": 129024
+    },
+    "blocks.2.w_up.weight": {
+      "offset": 1516928,
+      "shape": [
+        576,
+        224
+      ],
+      "len": 129024
+    },
+    "blocks.2.w_down.weight": {
+      "offset": 1645952,
+      "shape": [
+        224,
+        576
+      ],
+      "len": 129024
+    },
+    "blocks.3.norm1.weight": {
+      "offset": 1774976,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.3.attn.in_proj_weight": {
+      "offset": 1775200,
+      "shape": [
+        672,
+        224
+      ],
+      "len": 150528
+    },
+    "blocks.3.attn.in_proj_bias": {
+      "offset": 1925728,
+      "shape": [
+        672
+      ],
+      "len": 672
+    },
+    "blocks.3.attn.out_proj.weight": {
+      "offset": 1926400,
+      "shape": [
+        224,
+        224
+      ],
+      "len": 50176
+    },
+    "blocks.3.attn.out_proj.bias": {
+      "offset": 1976576,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.3.norm2.weight": {
+      "offset": 1976800,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.3.w_gate.weight": {
+      "offset": 1977024,
+      "shape": [
+        576,
+        224
+      ],
+      "len": 129024
+    },
+    "blocks.3.w_up.weight": {
+      "offset": 2106048,
+      "shape": [
+        576,
+        224
+      ],
+      "len": 129024
+    },
+    "blocks.3.w_down.weight": {
+      "offset": 2235072,
+      "shape": [
+        224,
+        576
+      ],
+      "len": 129024
+    },
+    "blocks.4.norm1.weight": {
+      "offset": 2364096,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.4.attn.in_proj_weight": {
+      "offset": 2364320,
+      "shape": [
+        672,
+        224
+      ],
+      "len": 150528
+    },
+    "blocks.4.attn.in_proj_bias": {
+      "offset": 2514848,
+      "shape": [
+        672
+      ],
+      "len": 672
+    },
+    "blocks.4.attn.out_proj.weight": {
+      "offset": 2515520,
+      "shape": [
+        224,
+        224
+      ],
+      "len": 50176
+    },
+    "blocks.4.attn.out_proj.bias": {
+      "offset": 2565696,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.4.norm2.weight": {
+      "offset": 2565920,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.4.w_gate.weight": {
+      "offset": 2566144,
+      "shape": [
+        576,
+        224
+      ],
+      "len": 129024
+    },
+    "blocks.4.w_up.weight": {
+      "offset": 2695168,
+      "shape": [
+        576,
+        224
+      ],
+      "len": 129024
+    },
+    "blocks.4.w_down.weight": {
+      "offset": 2824192,
+      "shape": [
+        224,
+        576
+      ],
+      "len": 129024
+    },
+    "blocks.5.norm1.weight": {
+      "offset": 2953216,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.5.attn.in_proj_weight": {
+      "offset": 2953440,
+      "shape": [
+        672,
+        224
+      ],
+      "len": 150528
+    },
+    "blocks.5.attn.in_proj_bias": {
+      "offset": 3103968,
+      "shape": [
+        672
+      ],
+      "len": 672
+    },
+    "blocks.5.attn.out_proj.weight": {
+      "offset": 3104640,
+      "shape": [
+        224,
+        224
+      ],
+      "len": 50176
+    },
+    "blocks.5.attn.out_proj.bias": {
+      "offset": 3154816,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.5.norm2.weight": {
+      "offset": 3155040,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "blocks.5.w_gate.weight": {
+      "offset": 3155264,
+      "shape": [
+        576,
+        224
+      ],
+      "len": 129024
+    },
+    "blocks.5.w_up.weight": {
+      "offset": 3284288,
+      "shape": [
+        576,
+        224
+      ],
+      "len": 129024
+    },
+    "blocks.5.w_down.weight": {
+      "offset": 3413312,
+      "shape": [
+        224,
+        576
+      ],
+      "len": 129024
+    },
+    "out_norm.weight": {
+      "offset": 3542336,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "coord_move_emb.weight": {
+      "offset": 3542560,
+      "shape": [
+        64,
+        24
+      ],
+      "len": 1536
+    },
+    "coord_tgt_emb.weight": {
+      "offset": 3544096,
+      "shape": [
+        3,
+        8
+      ],
+      "len": 24
+    },
+    "coord_wep_emb.weight": {
+      "offset": 3544120,
+      "shape": [
+        2,
+        4
+      ],
+      "len": 8
+    },
+    "coord_aim_emb.weight": {
+      "offset": 3544128,
+      "shape": [
+        9,
+        12
+      ],
+      "len": 108
+    },
+    "coord_proj.weight": {
+      "offset": 3544236,
+      "shape": [
+        224,
+        48
+      ],
+      "len": 10752
+    },
+    "coord_proj.bias": {
+      "offset": 3554988,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "move_head.weight": {
+      "offset": 3555212,
+      "shape": [
+        64,
+        224
+      ],
+      "len": 14336
+    },
+    "move_head.bias": {
+      "offset": 3569548,
+      "shape": [
+        64
+      ],
+      "len": 64
+    },
+    "tgt_head.weight": {
+      "offset": 3569612,
+      "shape": [
+        3,
+        224
+      ],
+      "len": 672
+    },
+    "tgt_head.bias": {
+      "offset": 3570284,
+      "shape": [
+        3
+      ],
+      "len": 3
+    },
+    "wep_head.weight": {
+      "offset": 3570287,
+      "shape": [
+        2,
+        224
+      ],
+      "len": 448
+    },
+    "wep_head.bias": {
+      "offset": 3570735,
+      "shape": [
+        2
+      ],
+      "len": 2
+    },
+    "aim_head.weight": {
+      "offset": 3570737,
+      "shape": [
+        9,
+        224
+      ],
+      "len": 2016
+    },
+    "aim_head.bias": {
+      "offset": 3572753,
+      "shape": [
+        9
+      ],
+      "len": 9
+    },
+    "value_head.0.weight": {
+      "offset": 3572762,
+      "shape": [
+        224,
+        224
+      ],
+      "len": 50176
+    },
+    "value_head.0.bias": {
+      "offset": 3622938,
+      "shape": [
+        224
+      ],
+      "len": 224
+    },
+    "value_head.2.weight": {
+      "offset": 3623162,
+      "shape": [
+        51,
+        224
+      ],
+      "len": 11424
+    },
+    "value_head.2.bias": {
+      "offset": 3634586,
+      "shape": [
+        51
+      ],
+      "len": 51
+    },
+    "q_state_proj.weight": {
+      "offset": 3634637,
+      "shape": [
+        96,
+        224
+      ],
+      "len": 21504
+    },
+    "q_state_proj.bias": {
+      "offset": 3656141,
+      "shape": [
+        96
+      ],
+      "len": 96
+    },
+    "q_my_proj.0.weight": {
+      "offset": 3656237,
+      "shape": [
+        96,
+        240
+      ],
+      "len": 23040
+    },
+    "q_my_proj.0.bias": {
+      "offset": 3679277,
+      "shape": [
+        96
+      ],
+      "len": 96
+    },
+    "q_my_proj.2.weight": {
+      "offset": 3679373,
+      "shape": [
+        96,
+        96
+      ],
+      "len": 9216
+    },
+    "q_my_proj.2.bias": {
+      "offset": 3688589,
+      "shape": [
+        96
+      ],
+      "len": 96
+    },
+    "q_opp_proj.0.weight": {
+      "offset": 3688685,
+      "shape": [
+        96,
+        240
+      ],
+      "len": 23040
+    },
+    "q_opp_proj.0.bias": {
+      "offset": 3711725,
+      "shape": [
+        96
+      ],
+      "len": 96
+    },
+    "q_opp_proj.2.weight": {
+      "offset": 3711821,
+      "shape": [
+        96,
+        96
+      ],
+      "len": 9216
+    },
+    "q_opp_proj.2.bias": {
+      "offset": 3721037,
+      "shape": [
+        96
+      ],
+      "len": 96
+    },
+    "q_my_bias.weight": {
+      "offset": 3721133,
+      "shape": [
+        1,
+        96
+      ],
+      "len": 96
+    },
+    "q_my_bias.bias": {
+      "offset": 3721229,
+      "shape": [
+        1
+      ],
+      "len": 1
+    },
+    "q_opp_bias.weight": {
+      "offset": 3721230,
+      "shape": [
+        1,
+        96
+      ],
+      "len": 96
+    },
+    "q_opp_bias.bias": {
+      "offset": 3721326,
+      "shape": [
+        1
+      ],
+      "len": 1
+    }
+  }
+}

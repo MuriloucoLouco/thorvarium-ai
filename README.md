@@ -24,6 +24,7 @@ Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2*
 | `alphastar-deep` | **Campeão Deep Think `v5 + NNUE v7` (`2s` / `5s H=3`)** | Escalonamento *anytime* (`79,7%` `2s vs 500ms`, `62,5%` `5s H=3 vs 2s`, `81,3%` `5s H=3 vs 500ms`), **`H=3` seletivo no suporte Mini-Nash** e **Endgame `H=4`** |
 | `sm-mcts-v6` | **Árvore Crescente GT-CFR / SM-MCTS (C++17)** | Árvore simultânea de profundidade variável (`H=2..8`), Equilíbrio Exato CFR+ por nó, calibração de horizonte e paralelização na raiz (`engine/native/sm_mcts.hpp`) |
 | `super-hybrid-v6` | **Super-Híbrido CPU (`+47 Elo @ 500 ms` vs `alphastar-h2`)** | `decode_plan_ar` no Turno 2 + seleção de linhas CFR+ Nash-support + sementes táticas cirúrgicas fora da grade `64×9` (focus-fire, cover de asteroide, anti-EMP, órbita de Buraco Negro) + polimento local por nave + Mini-Nash `3×3` calibrado (`163W-37D-120L`, `56,7% WR`, **`+80 Elo` no Cen 1** em 320 jogos inéditos) |
+| `alphazero-v6-pure` / `qsearch` / `super` / `dual` | **Runtime C++17 AVX2 `AlphaZero v6` (`ThorvariumV6Net`)** | Motor nativo `V6NetCPP` (`engine/native/v6_net_cpp.hpp`) com Pre-RMSNorm + SwiGLU + HL-Gauss 51 bins + Coordenação AR + Crítico Bilinear `Q(s,a1,a2)` (paridade `< 1e-4` vs PyTorch). Suporta professor `small` (`3,73M`, `~1,04 ms/eval`), aluno destilado `fast` (`845k`, `~0,28 ms/eval`) e modo `dual` (raiz + árvore rápida). Caminho customizável via `THORVARIUM_V6_MODEL`. |
 
 *(Abordagens que atingiram teto claro de Elo ou foram estritamente dominadas — `sm-mcts`, `neuro-es`, `nash-matrix`, `rhea`/`rhea-nash` JS e `nnue` v1 — ficam preservadas em [agents/archive/README.md](agents/archive/README.md). O diário cronológico está em [docs/AI_DEVLOG.md](docs/AI_DEVLOG.md) e o caderno completo de pesquisa, ablações positivas/negativas e lições aprendidas está em [docs/RESEARCH_AND_ABLATIONS.md](docs/RESEARCH_AND_ABLATIONS.md).)*
 
@@ -69,11 +70,15 @@ npm run preflight:gpu
 npm run train:gpu -- --minutes 180 --num-envs 64 --rollout-steps 64 --threads 8 --resume --out models/alphastar_v4.pt
 PYTHONPATH=. .venv/bin/python agents/rl/export_alphastar.py models/alphastar_v4.pt
 
-# AlphaZero v6 (Sampled Nash Search no Self-Play + HL-Gauss + Crítico Bilinear Q(s,a1,a2), pronto para GPU local / Kaggle / Modal)
+# AlphaZero v6 (Sampled Nash Search H=2 seletivo no Self-Play + HL-Gauss + Destilação GPU -> CPU)
 npm run preflight:v6
-npm run train:v6 -- --preset small --minutes 180 --num-envs 64 --threads 8 --resume --out models/alphazero_v6.pt
+npm run train:v6 -- --preset small --minutes 180 --num-envs 64 --threads 8 --h2-top 4 --resume --out models/alphazero_v6.pt
+PYTHONPATH=. .venv/bin/python gpu_pack/distill_v6_fast.py --teacher models/alphazero_v6.pt --out models/alphazero_v6_fast.pt
+PYTHONPATH=. .venv/bin/python scripts/verify_v6_parity.py models/alphazero_v6.pt
+node scripts/bench_v6_eval.js --v6 models/alphazero_v6.json --suite pure --pairs 60 --workers 8 --threads 1
 # Cloud GPU via Modal ($30/mês grátis no plano Starter):
-# modal run gpu_pack/modal_train_v6.py --preset medium --minutes 180 --resume
+# modal run gpu_pack/modal_train_v6.py --mode bench
+# modal run --detach gpu_pack/modal_train_v6.py --mode phase1
 
 # Torneio round-robin paralelo com partidas espelhadas (Elo + Glicko-2 + Nash Matrix)
 npm run tournament -- --pairs 6 --budget 50

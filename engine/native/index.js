@@ -482,15 +482,125 @@ function test_rm_plus_matrix_native(matrix, iters = 25000, seed = 42) {
   return Array.from(native.testRmPlusMatrix(flat, rows, cols, iters, seed | 0));
 }
 
+function v6_forward_native(eng, v6_weights, v6_cfg, team) {
+  if (!native || !native.v6Forward) return null;
+  const st = pack_engine_state(eng);
+  return native.v6Forward(st, v6_weights, v6_cfg, team);
+}
+
+function v6_sample_k_native(eng, v6_weights, v6_cfg, team, k = 4, temp = 1.0, seed = 1) {
+  if (!native || !native.v6SampleK) throw new Error('Addon nativo C++ v6SampleK não compilado');
+  const st = pack_engine_state(eng);
+  const res = native.v6SampleK(st, v6_weights, v6_cfg, team, k, temp, seed | 0);
+  const plans = [];
+  for (let i = 0; i < k; i += 1) {
+    plans.push(unpack_plan_from_buf(res.plans, i * 21));
+  }
+  return {
+    plans,
+    actions: res.actions,
+    pooled: res.pooled,
+    value: res.value,
+  };
+}
+
+function v6_predict_q_matrix_native(v6_weights, v6_cfg, pooled, my_actions, K, opp_actions, M) {
+  if (!native || !native.v6PredictQMatrix) throw new Error('Addon nativo C++ v6PredictQMatrix não compilado');
+  const flat = native.v6PredictQMatrix(v6_weights, v6_cfg, pooled, my_actions, K, opp_actions, M);
+  const matrix = [];
+  for (let i = 0; i < K; i += 1) {
+    const row = new Array(M);
+    for (let j = 0; j < M; j += 1) row[j] = flat[i * M + j];
+    matrix.push(row);
+  }
+  return matrix;
+}
+
+function run_super_hybrid_v6_native({
+  eng,
+  my_seeds,
+  opp_seeds,
+  weights,
+  nn_sizes = null,
+  nn_params = null,
+  nn_blend = 0,
+  v6_weights,
+  v6_cfg,
+  as_weights_2 = null,
+  ens_blend = 0,
+  as_value_blend = 0.45,
+  h2_weight = 0.32,
+  team = 1,
+  time_budget_ms = 500,
+  seed = 1,
+  pop_size = 28,
+  top_k = 8,
+  threads = 1,
+  flags = 0,
+}) {
+  if (!native || !native.runSuperHybridV6) {
+    throw new Error('Addon nativo C++ runSuperHybridV6 não compilado');
+  }
+  const enemy_team = team === 1 ? 2 : 1;
+  const st = pack_engine_state(eng);
+  const my_buf = pack_plans_batch(my_seeds, team);
+  const opp_buf = pack_plans_batch(opp_seeds, enemy_team);
+  const w_buf = pack_eval_weights(weights);
+  const sizes_buf = nn_sizes ? Int32Array.from(nn_sizes) : new Int32Array(0);
+  const params_buf = nn_params instanceof Float32Array ? nn_params : Float32Array.from(nn_params || []);
+  const w2_buf = as_weights_2 instanceof Float32Array ? as_weights_2 : new Float32Array(0);
+
+  const res = native.runSuperHybridV6(
+    st,
+    my_buf,
+    opp_buf,
+    w_buf,
+    sizes_buf,
+    params_buf,
+    nn_blend,
+    v6_weights,
+    v6_cfg,
+    w2_buf,
+    ens_blend,
+    as_value_blend,
+    h2_weight,
+    team,
+    time_budget_ms,
+    seed | 0,
+    pop_size,
+    top_k,
+    threads,
+    flags | 0
+  );
+
+  const plans = [];
+  for (let i = 0; i < res.topK; i += 1) {
+    plans.push(unpack_plan_from_buf(res.plans, i * 21));
+  }
+  const matrix = [];
+  for (let i = 0; i < res.topK; i += 1) {
+    const row = new Array(res.topM);
+    for (let j = 0; j < res.topM; j += 1) {
+      row[j] = res.matrix[i * res.topM + j];
+    }
+    matrix.push(row);
+  }
+  return { plans, matrix, evals: res.evals, as_evals: res.asEvals };
+}
+
 module.exports = {
   is_native_available,
   simulate_turn_native,
   run_double_oracle_native,
   run_double_oracle_alphastar_native,
   run_super_hybrid_alphastar_native,
+  run_super_hybrid_v6_native,
   run_sm_mcts_alphastar_native,
   test_rm_plus_matrix_native,
   alphastar_forward_native,
+  v6_forward_native,
+  v6_sample_k_native,
+  v6_predict_q_matrix_native,
   eval_matrix_native,
   run_sm_mcts_native,
   pack_engine_state,

@@ -67,6 +67,20 @@ class NativeVecThorvariumEnv:
                 ctypes.POINTER(ctypes.c_int32),
             ]
             self.lib.vec_eval_pairs.restype = None
+        if hasattr(self.lib, "vec_eval_pairs_h2"):
+            self.lib.vec_eval_pairs_h2.argtypes = [
+                ctypes.c_void_p,
+                ctypes.POINTER(ctypes.c_int32),
+                ctypes.POINTER(ctypes.c_int32),
+                ctypes.POINTER(ctypes.c_int32),
+                ctypes.POINTER(ctypes.c_int32),
+                ctypes.c_int,
+                ctypes.POINTER(ctypes.c_float),
+                ctypes.POINTER(ctypes.c_float),
+                ctypes.POINTER(ctypes.c_float),
+                ctypes.POINTER(ctypes.c_int32),
+            ]
+            self.lib.vec_eval_pairs_h2.restype = None
 
         self.num_envs = num_envs
         self.handle = self.lib.vec_create(num_envs, threads)
@@ -150,6 +164,36 @@ class NativeVecThorvariumEnv:
             done.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
         )
         return obs_own, obs_opp, rew, done
+
+    def eval_pairs_h2(self, own_t1: np.ndarray, opp_t1: np.ndarray, own_t2: np.ndarray, opp_t2: np.ndarray):
+        """
+        Simula Turno 1 + Turno 2 para P células selecionadas por ambiente SEM mutar o estado vivo!
+          own_t1, opp_t1, own_t2, opp_t2: [N, P, 3, 4] ou [N, P, 12]
+        Retorna: obs_own2 [N, P, 12, 20], obs_opp2 [N, P, 12, 20], rew2 [N, P], done2 [N, P]
+        """
+        N = self.num_envs
+        P = int(own_t1.shape[1])
+        o1 = np.ascontiguousarray(own_t1.reshape(N, P, 12), dtype=np.int32)
+        e1 = np.ascontiguousarray(opp_t1.reshape(N, P, 12), dtype=np.int32)
+        o2 = np.ascontiguousarray(own_t2.reshape(N, P, 12), dtype=np.int32)
+        e2 = np.ascontiguousarray(opp_t2.reshape(N, P, 12), dtype=np.int32)
+        obs_own2 = np.empty((N, P, 12, 20), dtype=np.float32)
+        obs_opp2 = np.empty((N, P, 12, 20), dtype=np.float32)
+        rew2 = np.empty((N, P), dtype=np.float32)
+        done2 = np.empty((N, P), dtype=np.int32)
+        self.lib.vec_eval_pairs_h2(
+            self.handle,
+            o1.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            e1.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            o2.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            e2.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+            P,
+            obs_own2.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            obs_opp2.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            rew2.ctypes.data_as(ctypes.POINTER(ctypes.c_float)),
+            done2.ctypes.data_as(ctypes.POINTER(ctypes.c_int32)),
+        )
+        return obs_own2, obs_opp2, rew2, done2
 
     def close(self):
         if getattr(self, "handle", None):

@@ -300,6 +300,23 @@ A barreira dos **2000+ Elo** foi ultrapassada rodando **100% em CPU** em ~1,3s/t
 4. **Ranking Unificado de Alta Precisão (`1.092` partidas conectadas, `±66–100` Glicko-2):**
    - `legacy-dificil` (`1000`) → `hardcore` (`1507`) → `v3-pure` (`1727`) → `nnue-v6` (`1762`) → **`v5-pure` (`2040 Elo` em `0,9 ms`!)** → `v3-100ms` (`2128`) → **`v5-100ms` (`2170`)** → `500 ms` (`~2321–2338`) → `2000 ms` (`~2496–2504`) → **`5000 ms H=3` (`~2574–2594 Elo` / `~2642–2667` Glicko-2)**.
 
+## Ato 15 — `AlphaZero v6` (`ThorvariumV6Net` C++ AVX2), Treino em Kaggle/Modal, Busca `H=2` Seletiva e Lições de Calibração
+
+1. **Motor C++17 AVX2 nativo `V6NetCPP` (`engine/native/v6_net_cpp.hpp`):**
+   - Implementa a arquitetura completa `ThorvariumV6Net` (`Pre-RMSNorm` + `SwiGLU` + `HL-Gauss 51 bins` + coordenação autoregressiva + crítico bilinear `Q(s, a1, a2)`) direto dos `.bin`/`.json`, com paridade exata contra PyTorch (`value_diff = 2,98e-08`, `q_mat_diff = 1,79e-07`, `scripts/verify_v6_parity.py`).
+   - `super_hybrid.hpp` foi generalizado via templates (`NetT, Net2T`) para suportar tanto `AlphaStarNetCPP` quanto `V6NetCPP`, além de um modo **Dual-Brain** (`alphazero-v6-dual`: seeds da raiz por um modelo + busca rápida na árvore por outro).
+2. **Primeira sessão Kaggle GPU (6h, `3,93M` env steps / `62,9M` buscas Nash 1-ply `4×4`):**
+   - Com **10,7× menos env steps** que o `v5` (`42,11M`), `v6-pure` empatou estatisticamente com `v5-pure` (`59W-9D-52L`, `52,9%`, `+20 ± 63 Elo` em 120 jogos), atingindo `98,4%` vs Difícil.
+   - Na busca de `500 ms`, porém, o `v6-super` perdeu/empatou (`-23` vs `super-hybrid-v6`, `-76` vs `alphastar-h2` em 60 jogos) por ser **6,3× mais lento na CPU** (`1,041 ms/eval` vs `0,165 ms/eval` da `v5`), e `v6-qsearch (8×8)` sem física perdeu (`-98 ± 66`).
+3. **Evolução `H=2` Seletiva + Destilação GPU (`gpu_pack/distill_v6_fast.py`) + Auditoria Modal (`L40S`):**
+   - Adicionamos `vec_eval_pairs_h2` em C++ OpenMP (`engine/native/thorvarium_py.cpp`), reward shaping de HP reduzido 4× (priorizando vitória/derrota em vez de troca de dano míope) e destilação GPU (`3,73M → 845k` `fast`, `0,282 ms/eval` em CPU, paridade `6,04e-08`, executada em `74 s` na `L40S`).
+   - Benchmark na `L40S (16 vCPUs)`: **`1.027 env_steps/s`** / **`20.542 search_evals/s`** (~7× mais rápida que Kaggle T4, mesmo com `H=2` ligado).
+   - **Diagnósticos críticos descobertos via gates locais:**
+     - **Colapso de entropia (Fase 1A):** sem amostragem sem reposição, os candidatos `K=4` colapsaram para **`1,52 / 4,00` ações únicas**, derrubando `L_pi` para `1,56` sem ganho real.
+     - **Excesso de ruído uniforme (Fase 1B):** adicionar `eps_mix = 16–35%` + `ent_coef = 0,035` manteve `4,00 / 4,00` únicos, mas borrou a política pura (`-114 ± 67 Elo` vs `v5-pure`). Corrigido mantendo apenas a máscara `used_moves` sem reposição (`eps_mix = 0`, `ent_coef = 0,010`).
+     - **Qualidade real do `V(s)` e bug de escala (`mean|V|`):** diagnóstico em 314 estados decisivos de 45 partidas de alto Elo provou que o **`V(s)` `H=2` HL-Gauss do `v6.5b` atingiu `77,1%` de acurácia de vencedor (MSE `0,6821`)**, superando `v5` (`75,5%`, `0,6845`) e `v3` (`71,0%`, `0,7906`), com o aluno `845k` preservando `76,4%` — mas com escala `mean|V| = 0,468` (**+38%** acima da `v5`), exigindo `as_value_blend ≈ 0,24`.
+   - **Confirmação de 200 jogos inéditos (`500 ms`):** `v5` raiz + `v6.5b-fast (845k, blend=0,24)` vs `super-hybrid-v6` fechou em empate técnico (`88W-18D-94L`, `48,5%`, `-10 ± 48 Elo`, `C0: 52,2% | C1: 49,2% | C2: 43,9%`), mantendo **`super-hybrid-v6` (`v5`)** como campeão padrão até o próximo ciclo de treino sem o ruído `eps_mix`.
+
 ---
 
 ## Roteiro Sugerido para o Vídeo no YouTube

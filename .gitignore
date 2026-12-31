@@ -7,6 +7,8 @@ results/
 *.dll
 *.pt
 gpu_pack/training_metrics.csv
+gpu_pack/v6_metrics.csv
+v6_weights/
 .DS_Store
 __pycache__/
 .venv/

@@ -141,12 +141,15 @@ def train_alphazero_v6(
     threads: int = 8,
     k_samples: int = 4,
     m_samples: int = 4,
+    h2_top: int = 0,
+    h2_weight: float = 0.45,
     steps_per_iter: int = 16,
     train_steps_per_iter: int = 8,
     batch_size: int = 256,
     buffer_size: int = 100000,
     lr: float = 3e-4,
     lr_min: float = 5e-5,
+    ent_coef: float = 0.010,
     gamma: float = 0.96,
     mc_weight: float = 0.55,
     league_every: int = 40,
@@ -230,7 +233,8 @@ def train_alphazero_v6(
 
     print(
         f"[AlphaZero v6] device={device} amp={amp_dtype if use_amp else 'fp32'} preset={preset} "
-        f"({n_params/1e6:.2f}M params) envs={num_envs} (league={n_league_envs}) KxM={k_samples}x{m_samples} minutes={minutes}"
+        f"({n_params/1e6:.2f}M params) envs={num_envs} (league={n_league_envs}) "
+        f"KxM={k_samples}x{m_samples} h2_top={h2_top} minutes={minutes}"
     )
 
     t0 = time.time()
@@ -311,6 +315,7 @@ def train_alphazero_v6(
             # 1. Self-Play com Busca de Equilíbrio Sampled Nash em lote na GPU!
             model.eval()
             iter_eq_vals = []
+            iter_uniq_k = []
             for _ in range(steps_per_iter):
                 opp_obs = env.get_opp_obs()
                 obs_t = torch.from_numpy(obs).to(device)
@@ -327,6 +332,10 @@ def train_alphazero_v6(
 
                 my_acts_np = my_acts_t.cpu().numpy().astype(np.int32)
                 opp_acts_np = opp_acts_t.cpu().numpy().astype(np.int32)
+                # Telemetria de diversidade real dos K candidatos (anti-colapso!)
+                flat_my = my_acts_np.reshape(num_envs, k_samples, 12)
+                uniq_cnt = sum(len({tuple(flat_my[e, k]) for k in range(k_samples)}) for e in range(min(num_envs, 16)))
+                iter_uniq_k.append(uniq_cnt / max(1, min(num_envs, 16)))
 
                 obs_own_next, obs_opp_next, rew_km, done_km = env.eval_pairs(my_acts_np, opp_acts_np)
                 NKM = num_envs * k_samples * m_samples
@@ -342,6 +351,57 @@ def train_alphazero_v6(
                 rew_t = torch.from_numpy(rew_km).to(device)
                 done_t = torch.from_numpy(done_km).to(device).float()
                 q_mat = (rew_t + gamma * (1.0 - done_t) * v_next).clamp(-1.0, 1.0)
+
+                # Lookahead seletivo H=2 nos top-P pares ativos do equilíbrio de Nash (+25% compute -> busca multi-ply real!)
+                if h2_top > 0 and hasattr(env.lib, "vec_eval_pairs_h2"):
+                    P = min(h2_top, k_samples * m_samples)
+                    r1, c1, _ = batched_cfr_plus(q_mat, iters=20)
+                    joint_prob = (r1.unsqueeze(2) * c1.unsqueeze(1)).view(num_envs, k_samples * m_samples)
+                    top_idx = torch.topk(joint_prob, k=P, dim=-1).indices  # [N, P]
+                    top_k = top_idx // m_samples
+                    top_m = top_idx % m_samples
+                    top_idx_np = top_idx.cpu().numpy()
+                    top_k_np = top_k.cpu().numpy()
+                    top_m_np = top_m.cpu().numpy()
+
+                    env_arange = np.arange(num_envs)[:, None]
+                    own_t1_sel = my_acts_np[env_arange, top_k_np]   # [N, P, 3, 4]
+                    opp_t1_sel = opp_acts_np[env_arange, top_m_np]  # [N, P, 3, 4]
+                    obs1_own_sel = obs_own_next[env_arange, top_k_np, top_m_np]  # [N, P, 12, 20]
+                    obs1_opp_sel = obs_opp_next[env_arange, top_k_np, top_m_np]  # [N, P, 12, 20]
+
+                    NP = num_envs * P
+                    with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
+                        a_my2, _, _, _ = model.sample_k_actions(
+                            torch.from_numpy(obs1_own_sel.reshape(NP, 12, 20)).to(device), k_samples=1, temp=0.0
+                        )
+                        a_op2, _, _, _ = model.sample_k_actions(
+                            torch.from_numpy(obs1_opp_sel.reshape(NP, 12, 20)).to(device), k_samples=1, temp=0.0
+                        )
+                    own_t2_np = a_my2[:, 0].cpu().numpy().reshape(num_envs, P, 3, 4).astype(np.int32)
+                    opp_t2_np = a_op2[:, 0].cpu().numpy().reshape(num_envs, P, 3, 4).astype(np.int32)
+
+                    obs_own2, obs_opp2, rew2_np, done2_np = env.eval_pairs_h2(own_t1_sel, opp_t1_sel, own_t2_np, opp_t2_np)
+                    total_search_evals += NP
+
+                    with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
+                        _, _, _, v1_2 = model.encode(torch.from_numpy(obs_own2.reshape(NP, 12, 20)).to(device))
+                        _, _, _, v2_2 = model.encode(torch.from_numpy(obs_opp2.reshape(NP, 12, 20)).to(device))
+                        v_next2 = (0.5 * (v1_2 - v2_2)).view(num_envs, P)
+
+                    rew1_sel = torch.from_numpy(rew_km[env_arange, top_k_np, top_m_np]).to(device)
+                    done1_sel = torch.from_numpy(done_km[env_arange, top_k_np, top_m_np]).to(device).float()
+                    rew2_t = torch.from_numpy(rew2_np).to(device)
+                    done2_t = torch.from_numpy(done2_np).to(device).float()
+                    q_h2_sel = (
+                        rew1_sel + gamma * (1.0 - done1_sel) * (rew2_t + gamma * (1.0 - done2_t) * v_next2)
+                    ).clamp(-1.0, 1.0)
+
+                    q_flat = q_mat.view(num_envs, k_samples * m_samples)
+                    q_old_sel = q_flat.gather(1, top_idx)
+                    q_blend_sel = ((1.0 - h2_weight) * q_old_sel + h2_weight * q_h2_sel).clamp(-1.0, 1.0)
+                    q_flat.scatter_(1, top_idx, q_blend_sel)
+                    q_mat = q_flat.view(num_envs, k_samples, m_samples)
 
                 row_strat, col_strat, eq_val = batched_cfr_plus(q_mat, iters=35)
                 iter_eq_vals.append(float(eq_val.mean().item()))
@@ -406,7 +466,7 @@ def train_alphazero_v6(
                 with torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
                     h, pooled, val_logits, _ = model.encode(b_obs)
                     logp_k, ent_k = model.log_prob_actions(b_obs, b_my, h=h)
-                    loss_pi = -(b_pi * logp_k).sum(dim=-1).mean() - 0.008 * ent_k.mean()
+                    loss_pi = -(b_pi * logp_k).sum(dim=-1).mean() - ent_coef * ent_k.mean()
                     loss_v = model.hl_gauss(val_logits, b_v)
                     q_pred = model.predict_q_matrix(pooled, b_my, b_opp)
                     loss_q = F.smooth_l1_loss(q_pred, b_q)
@@ -441,9 +501,10 @@ def train_alphazero_v6(
 
             if it % 5 == 0 or it == start_iter + 1:
                 wr_str = f" wr(dif={last_wr_dif*100:.0f}%,meta={last_wr_meta*100:.0f}%)" if last_wr_dif >= 0 else ""
+                uniq_str = f" uniq={np.mean(iter_uniq_k):.2f}/{k_samples}" if iter_uniq_k else ""
                 print(
                     f"[v6 it={it:4d} | {elapsed/60:5.1f}m] steps={total_env_steps:,} search={total_search_evals:,} "
-                    f"L_pi={l_pi_acc:.3f} L_hlv={l_v_acc:.3f} L_q={l_q_acc:.4f} eqV={mean_eq_v:+.3f}{wr_str}"
+                    f"L_pi={l_pi_acc:.3f} L_hlv={l_v_acc:.3f} L_q={l_q_acc:.4f} eqV={mean_eq_v:+.3f}{uniq_str}{wr_str}"
                 )
 
             if (time.time() - last_save) >= save_every_min * 60.0:
@@ -467,6 +528,8 @@ def main():
     p.add_argument("--threads", type=int, default=8)
     p.add_argument("--k-samples", type=int, default=4)
     p.add_argument("--m-samples", type=int, default=4)
+    p.add_argument("--h2-top", type=int, default=0)
+    p.add_argument("--h2-weight", type=float, default=0.45)
     p.add_argument("--steps-per-iter", type=int, default=16)
     p.add_argument("--train-steps", type=int, default=8)
     p.add_argument("--batch-size", type=int, default=256)
@@ -487,6 +550,8 @@ def main():
         threads=args.threads,
         k_samples=args.k_samples,
         m_samples=args.m_samples,
+        h2_top=args.h2_top,
+        h2_weight=args.h2_weight,
         steps_per_iter=args.steps_per_iter,
         train_steps_per_iter=args.train_steps,
         batch_size=args.batch_size,
