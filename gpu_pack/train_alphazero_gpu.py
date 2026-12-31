@@ -159,6 +159,7 @@ def train_alphazero_v6(
     resume: bool = False,
     save_every_min: float = 15.0,
     seed: int = 42,
+    cuda_env: bool = False,
 ):
     """
     Loop AlphaZero / Student-of-Games v6 (GPU-Batched Sampled Nash Search no Self-Play):
@@ -213,8 +214,17 @@ def train_alphazero_v6(
             f"search_evals={total_search_evals:,} league={len(league_pool)}"
         )
 
-    env = NativeVecThorvariumEnv(num_envs=num_envs, threads=threads)
-    obs = env.reset(opp_mode=3, base_seed=seed + start_iter * 1009)
+    use_cuda_env = bool(cuda_env and device.type == "cuda")
+    if use_cuda_env:
+        from gpu_pack.cuda_env import CudaVecThorvariumEnv
+        env = CudaVecThorvariumEnv(num_envs=num_envs)
+        obs_t_live = env.reset_gpu(opp_mode=3, base_seed=seed + start_iter * 1009)
+        obs = obs_t_live.cpu().numpy()
+        print(f"[CUDA-ENV] 100% GPU-resident physics enabled (num_envs={num_envs})", flush=True)
+    else:
+        env = NativeVecThorvariumEnv(num_envs=num_envs, threads=threads)
+        obs = env.reset(opp_mode=3, base_seed=seed + start_iter * 1009)
+        obs_t_live = None
     buf = ReplayBufferV6(capacity=buffer_size, k_samples=k_samples, m_samples=m_samples)
     # Buffers por episódio para combinar resultado real z (Monte Carlo) com v_search (Nash)
     ep_trajs = [[] for _ in range(num_envs)]
@@ -317,9 +327,14 @@ def train_alphazero_v6(
             iter_eq_vals = []
             iter_uniq_k = []
             for _ in range(steps_per_iter):
-                opp_obs = env.get_opp_obs()
-                obs_t = torch.from_numpy(obs).to(device)
-                opp_obs_t = torch.from_numpy(opp_obs).to(device)
+                if use_cuda_env:
+                    obs_t = obs_t_live
+                    opp_obs_t = env.get_opp_obs_gpu()
+                    opp_obs = opp_obs_t.cpu().numpy()
+                else:
+                    opp_obs = env.get_opp_obs()
+                    obs_t = torch.from_numpy(obs).to(device)
+                    opp_obs_t = torch.from_numpy(opp_obs).to(device)
 
                 with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
                     my_acts_t, _, _, _ = model.sample_k_actions(obs_t, k_samples=k_samples, temp=1.0)
@@ -337,62 +352,89 @@ def train_alphazero_v6(
                 uniq_cnt = sum(len({tuple(flat_my[e, k]) for k in range(k_samples)}) for e in range(min(num_envs, 16)))
                 iter_uniq_k.append(uniq_cnt / max(1, min(num_envs, 16)))
 
-                obs_own_next, obs_opp_next, rew_km, done_km = env.eval_pairs(my_acts_np, opp_acts_np)
                 NKM = num_envs * k_samples * m_samples
                 total_search_evals += NKM
 
-                with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
-                    o1 = torch.from_numpy(obs_own_next.reshape(NKM, 12, 20)).to(device)
-                    o2 = torch.from_numpy(obs_opp_next.reshape(NKM, 12, 20)).to(device)
-                    _, _, _, v1 = model.encode(o1)
-                    _, _, _, v2 = model.encode(o2)
-                    v_next = (0.5 * (v1 - v2)).view(num_envs, k_samples, m_samples)
-
-                rew_t = torch.from_numpy(rew_km).to(device)
-                done_t = torch.from_numpy(done_km).to(device).float()
+                if use_cuda_env:
+                    obs_own_next_t, obs_opp_next_t, rew_t, done_i_t = env.eval_pairs_gpu(my_acts_t, opp_acts_t)
+                    done_t = done_i_t.float()
+                    with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
+                        _, _, _, v1 = model.encode(obs_own_next_t.view(NKM, 12, 20))
+                        _, _, _, v2 = model.encode(obs_opp_next_t.view(NKM, 12, 20))
+                        v_next = (0.5 * (v1 - v2)).view(num_envs, k_samples, m_samples)
+                else:
+                    obs_own_next, obs_opp_next, rew_km, done_km = env.eval_pairs(my_acts_np, opp_acts_np)
+                    with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
+                        o1 = torch.from_numpy(obs_own_next.reshape(NKM, 12, 20)).to(device)
+                        o2 = torch.from_numpy(obs_opp_next.reshape(NKM, 12, 20)).to(device)
+                        _, _, _, v1 = model.encode(o1)
+                        _, _, _, v2 = model.encode(o2)
+                        v_next = (0.5 * (v1 - v2)).view(num_envs, k_samples, m_samples)
+                    rew_t = torch.from_numpy(rew_km).to(device)
+                    done_t = torch.from_numpy(done_km).to(device).float()
                 q_mat = (rew_t + gamma * (1.0 - done_t) * v_next).clamp(-1.0, 1.0)
 
                 # Lookahead seletivo H=2 nos top-P pares ativos do equilíbrio de Nash (+25% compute -> busca multi-ply real!)
-                if h2_top > 0 and hasattr(env.lib, "vec_eval_pairs_h2"):
+                has_h2 = use_cuda_env or hasattr(env.lib, "vec_eval_pairs_h2")
+                if h2_top > 0 and has_h2:
                     P = min(h2_top, k_samples * m_samples)
                     r1, c1, _ = batched_cfr_plus(q_mat, iters=20)
                     joint_prob = (r1.unsqueeze(2) * c1.unsqueeze(1)).view(num_envs, k_samples * m_samples)
                     top_idx = torch.topk(joint_prob, k=P, dim=-1).indices  # [N, P]
                     top_k = top_idx // m_samples
                     top_m = top_idx % m_samples
-                    top_idx_np = top_idx.cpu().numpy()
-                    top_k_np = top_k.cpu().numpy()
-                    top_m_np = top_m.cpu().numpy()
-
-                    env_arange = np.arange(num_envs)[:, None]
-                    own_t1_sel = my_acts_np[env_arange, top_k_np]   # [N, P, 3, 4]
-                    opp_t1_sel = opp_acts_np[env_arange, top_m_np]  # [N, P, 3, 4]
-                    obs1_own_sel = obs_own_next[env_arange, top_k_np, top_m_np]  # [N, P, 12, 20]
-                    obs1_opp_sel = obs_opp_next[env_arange, top_k_np, top_m_np]  # [N, P, 12, 20]
-
                     NP = num_envs * P
-                    with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
-                        a_my2, _, _, _ = model.sample_k_actions(
-                            torch.from_numpy(obs1_own_sel.reshape(NP, 12, 20)).to(device), k_samples=1, temp=0.0
+
+                    if use_cuda_env:
+                        env_idx_t = torch.arange(num_envs, device=device).unsqueeze(1)
+                        own_t1_sel_t = my_acts_t[env_idx_t, top_k]   # [N, P, 3, 4]
+                        opp_t1_sel_t = opp_acts_t[env_idx_t, top_m]  # [N, P, 3, 4]
+                        obs1_own_sel_t = obs_own_next_t[env_idx_t, top_k, top_m]  # [N, P, 12, 20]
+                        obs1_opp_sel_t = obs_opp_next_t[env_idx_t, top_k, top_m]  # [N, P, 12, 20]
+                        with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
+                            a_my2, _, _, _ = model.sample_k_actions(obs1_own_sel_t.reshape(NP, 12, 20), k_samples=1, temp=0.0)
+                            a_op2, _, _, _ = model.sample_k_actions(obs1_opp_sel_t.reshape(NP, 12, 20), k_samples=1, temp=0.0)
+                        own_t2_t = a_my2[:, 0].view(num_envs, P, 3, 4)
+                        opp_t2_t = a_op2[:, 0].view(num_envs, P, 3, 4)
+                        obs_own2_t, obs_opp2_t, rew2_t, done2_i_t = env.eval_pairs_h2_gpu(
+                            own_t1_sel_t, opp_t1_sel_t, own_t2_t, opp_t2_t
                         )
-                        a_op2, _, _, _ = model.sample_k_actions(
-                            torch.from_numpy(obs1_opp_sel.reshape(NP, 12, 20)).to(device), k_samples=1, temp=0.0
-                        )
-                    own_t2_np = a_my2[:, 0].cpu().numpy().reshape(num_envs, P, 3, 4).astype(np.int32)
-                    opp_t2_np = a_op2[:, 0].cpu().numpy().reshape(num_envs, P, 3, 4).astype(np.int32)
+                        total_search_evals += NP
+                        with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
+                            _, _, _, v1_2 = model.encode(obs_own2_t.view(NP, 12, 20))
+                            _, _, _, v2_2 = model.encode(obs_opp2_t.view(NP, 12, 20))
+                            v_next2 = (0.5 * (v1_2 - v2_2)).view(num_envs, P)
+                        rew1_sel = rew_t[env_idx_t, top_k, top_m]
+                        done1_sel = done_t[env_idx_t, top_k, top_m]
+                        done2_t = done2_i_t.float()
+                    else:
+                        top_k_np = top_k.cpu().numpy()
+                        top_m_np = top_m.cpu().numpy()
+                        env_arange = np.arange(num_envs)[:, None]
+                        own_t1_sel = my_acts_np[env_arange, top_k_np]
+                        opp_t1_sel = opp_acts_np[env_arange, top_m_np]
+                        obs1_own_sel = obs_own_next[env_arange, top_k_np, top_m_np]
+                        obs1_opp_sel = obs_opp_next[env_arange, top_k_np, top_m_np]
+                        with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
+                            a_my2, _, _, _ = model.sample_k_actions(
+                                torch.from_numpy(obs1_own_sel.reshape(NP, 12, 20)).to(device), k_samples=1, temp=0.0
+                            )
+                            a_op2, _, _, _ = model.sample_k_actions(
+                                torch.from_numpy(obs1_opp_sel.reshape(NP, 12, 20)).to(device), k_samples=1, temp=0.0
+                            )
+                        own_t2_np = a_my2[:, 0].cpu().numpy().reshape(num_envs, P, 3, 4).astype(np.int32)
+                        opp_t2_np = a_op2[:, 0].cpu().numpy().reshape(num_envs, P, 3, 4).astype(np.int32)
+                        obs_own2, obs_opp2, rew2_np, done2_np = env.eval_pairs_h2(own_t1_sel, opp_t1_sel, own_t2_np, opp_t2_np)
+                        total_search_evals += NP
+                        with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
+                            _, _, _, v1_2 = model.encode(torch.from_numpy(obs_own2.reshape(NP, 12, 20)).to(device))
+                            _, _, _, v2_2 = model.encode(torch.from_numpy(obs_opp2.reshape(NP, 12, 20)).to(device))
+                            v_next2 = (0.5 * (v1_2 - v2_2)).view(num_envs, P)
+                        rew1_sel = torch.from_numpy(rew_km[env_arange, top_k_np, top_m_np]).to(device)
+                        done1_sel = torch.from_numpy(done_km[env_arange, top_k_np, top_m_np]).to(device).float()
+                        rew2_t = torch.from_numpy(rew2_np).to(device)
+                        done2_t = torch.from_numpy(done2_np).to(device).float()
 
-                    obs_own2, obs_opp2, rew2_np, done2_np = env.eval_pairs_h2(own_t1_sel, opp_t1_sel, own_t2_np, opp_t2_np)
-                    total_search_evals += NP
-
-                    with torch.no_grad(), torch.amp.autocast("cuda", enabled=use_amp, dtype=amp_dtype):
-                        _, _, _, v1_2 = model.encode(torch.from_numpy(obs_own2.reshape(NP, 12, 20)).to(device))
-                        _, _, _, v2_2 = model.encode(torch.from_numpy(obs_opp2.reshape(NP, 12, 20)).to(device))
-                        v_next2 = (0.5 * (v1_2 - v2_2)).view(num_envs, P)
-
-                    rew1_sel = torch.from_numpy(rew_km[env_arange, top_k_np, top_m_np]).to(device)
-                    done1_sel = torch.from_numpy(done_km[env_arange, top_k_np, top_m_np]).to(device).float()
-                    rew2_t = torch.from_numpy(rew2_np).to(device)
-                    done2_t = torch.from_numpy(done2_np).to(device).float()
                     q_h2_sel = (
                         rew1_sel + gamma * (1.0 - done1_sel) * (rew2_t + gamma * (1.0 - done2_t) * v_next2)
                     ).clamp(-1.0, 1.0)
@@ -423,13 +465,26 @@ def train_alphazero_v6(
                         q_np[e_i],
                     ))
 
-                chosen_my_idx = torch.multinomial(row_strat.clamp(min=1e-6), 1).squeeze(-1).cpu().numpy()
-                chosen_opp_idx = torch.multinomial(col_strat.clamp(min=1e-6), 1).squeeze(-1).cpu().numpy()
-                step_my = my_acts_np[np.arange(num_envs), chosen_my_idx]
-                step_opp = opp_acts_np[np.arange(num_envs), chosen_opp_idx]
-
+                chosen_my_idx_t = torch.multinomial(row_strat.clamp(min=1e-6), 1).squeeze(-1)
+                chosen_opp_idx_t = torch.multinomial(col_strat.clamp(min=1e-6), 1).squeeze(-1)
                 next_seed += num_envs
-                obs, step_rew, step_done, step_win = env.step_selfplay(step_my, step_opp, next_seed=next_seed)
+                if use_cuda_env:
+                    env_idx_1d = torch.arange(num_envs, device=device)
+                    step_my_t = my_acts_t[env_idx_1d, chosen_my_idx_t]
+                    step_opp_t = opp_acts_t[env_idx_1d, chosen_opp_idx_t]
+                    obs_t_live, step_rew_t, step_done_t, step_win_t = env.step_selfplay_gpu(
+                        step_my_t, step_opp_t, next_seed=next_seed
+                    )
+                    obs = obs_t_live.cpu().numpy()
+                    step_rew = step_rew_t.cpu().numpy()
+                    step_done = step_done_t.cpu().numpy()
+                    step_win = step_win_t.cpu().numpy()
+                else:
+                    chosen_my_idx = chosen_my_idx_t.cpu().numpy()
+                    chosen_opp_idx = chosen_opp_idx_t.cpu().numpy()
+                    step_my = my_acts_np[np.arange(num_envs), chosen_my_idx]
+                    step_opp = opp_acts_np[np.arange(num_envs), chosen_opp_idx]
+                    obs, step_rew, step_done, step_win = env.step_selfplay(step_my, step_opp, next_seed=next_seed)
                 total_env_steps += num_envs
 
                 for e_i in range(num_envs):
@@ -540,6 +595,7 @@ def main():
     p.add_argument("--metrics", type=str, default="gpu_pack/v6_metrics.csv")
     p.add_argument("--resume", action="store_true")
     p.add_argument("--save-every-min", type=float, default=15.0)
+    p.add_argument("--cuda-env", action="store_true", help="Use 100%% GPU-resident CUDA physics simulator")
     args = p.parse_args()
 
     train_alphazero_v6(
@@ -562,6 +618,7 @@ def main():
         metrics_csv=args.metrics,
         resume=args.resume,
         save_every_min=args.save_every_min,
+        cuda_env=args.cuda_env,
     )
 
 

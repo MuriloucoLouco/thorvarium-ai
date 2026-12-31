@@ -1,0 +1,1107 @@
+// Thorvarium 2 — 100% GPU-Resident CUDA Physics + Vectorized RL Environment
+// Compiles as a PyTorch C++/CUDA extension (zero CPU<->GPU transfers during training).
+// Each CUDA thread runs a complete turn simulation in float32 using hardware SFU intrinsics.
+
+#include <torch/extension.h>
+#include <cuda_runtime.h>
+#include <cmath>
+#include <cstdint>
+#include <algorithm>
+
+namespace thorcuda {
+
+static constexpr float PI = 3.14159265358979323846f;
+static constexpr float DEG_TO_RAD = PI / 180.0f;
+static constexpr float ARENA_MIN_X = 41.0f;
+static constexpr float ARENA_MIN_Y = 43.0f;
+static constexpr float ARENA_WIDTH = 620.0f;
+static constexpr float ARENA_HEIGHT = 470.0f;
+static constexpr float ARENA_MAX_X = ARENA_MIN_X + ARENA_WIDTH;
+static constexpr float ARENA_MAX_Y = ARENA_MIN_Y + ARENA_HEIGHT;
+
+static constexpr int SIM_STEPS = 50;
+static constexpr int MOVEMENT_FRAMES = 49;
+static constexpr int LASER_START_STEP = 13;
+static constexpr int LASER_END_STEP = 17;
+static constexpr int POST_TURN_TICKS = 30;
+
+static constexpr float VTORPEDO = 10.0f;
+static constexpr float DANOTORPEDO = 300.0f;
+static constexpr float DANOGRANADA = 200.0f;
+static constexpr float DANOASTEROIDE = 20.0f;
+static constexpr float DANOLASER = 20.0f;
+static constexpr float DANOAUTODESTRUCT = 800.0f;
+
+static constexpr int W_NONE = 0;
+static constexpr int W_LASER = 1;
+static constexpr int W_TORPEDO = 2;
+static constexpr int W_TRIPLE_TORPEDO = 3;
+static constexpr int W_SHIELD = 4;
+static constexpr int W_CLOAK = 5;
+static constexpr int W_AUTODESTRUCT = 6;
+static constexpr int W_EMP = 7;
+static constexpr int W_GRENADE = 8;
+
+static constexpr int OBS_FEAT_DIM = 20;
+static constexpr int OBS_FLAT = 12 * OBS_FEAT_DIM; // 240 floats
+
+struct AABB { float xmin, xmax, ymin, ymax; };
+struct ShipModelSpec { float centro_ty; AABB bounds; float speed; float max_hp; };
+struct AstFrameSpec { float sx, sy, tx, ty; };
+
+__constant__ ShipModelSpec c_MODEL_SPECS[6] = {
+  {0.0f, {0.0f, 0.0f, 0.0f, 0.0f}, 240.0f, 800.0f},
+  {1.25f, {-13.2f, 13.25f, -12.8f, 12.75f}, 360.0f, 400.0f},
+  {1.25f, {-14.1f, 14.15f, -12.05f, 12.0f}, 300.0f, 600.0f},
+  {0.0f, {-12.55f, 12.6f, -14.65f, 14.6f}, 240.0f, 800.0f},
+  {0.0f, {-11.95f, 11.95f, -13.25f, 13.3f}, 180.0f, 1000.0f},
+  {1.25f, {-14.0f, 14.0f, -14.8f, 14.8f}, 120.0f, 1200.0f},
+};
+
+static constexpr float NAVE_OFF_TX = -0.6f;
+static constexpr float NAVE_OFF_TY = -5.75f;
+static constexpr float CENTRO_MIN = -8.85f;
+static constexpr float CENTRO_MAX = 8.85f;
+static constexpr float TORP_BOLA_MIN = -7.15f;
+static constexpr float TORP_BOLA_MAX = 7.15f;
+static constexpr float TRIPLE_SCALE = 0.8f;
+
+__constant__ float c_LASER_GAMBI_TY[23] = {
+  29.0f, 63.8f, 98.6f, 133.4f, 168.2f, 203.0f, 237.8f, 272.6f, 307.4f, 342.2f,
+  377.0f, 411.8f, 446.6f, 481.4f, 516.2f, 551.0f, 593.05f, 626.65f, 660.25f,
+  693.85f, 727.45f, 761.05f, 794.65f
+};
+
+__constant__ float c_GRAN_EXP_SCALES[11] = {
+  0.199996948f, 0.509994507f, 0.819992065f,
+  1.129989624f, 1.439987183f, 1.352005005f,
+  1.264007568f, 1.176010132f, 1.088012695f,
+  1.0f, 0.199996948f
+};
+
+__constant__ AstFrameSpec c_AST_FRAMES[6] = {
+  {1.0f, 1.0f, 16.05f, 17.1f}, {1.0f, 1.0f, 16.05f, 17.1f},
+  {0.583251953f, 0.666198730f, 0.15f, 5.15f},
+  {0.583251953f, 0.751327515f, 9.05f, 8.5f},
+  {0.402481079f, 0.556900024f, 2.95f, 1.25f},
+  {0.735244751f, 0.673187256f, 3.45f, 4.05f},
+};
+
+__constant__ int c_PRESET_LOADOUTS[10][3][3] = {
+  {{4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}},
+  {{4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_SHIELD}},
+  {{2, W_EMP, W_TORPEDO}, {3, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_SHIELD}},
+  {{2, W_CLOAK, W_TORPEDO}, {3, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}},
+  {{3, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_SHIELD}},
+  {{5, W_LASER, W_GRENADE}, {5, W_LASER, W_GRENADE}, {5, W_LASER, W_GRENADE}},
+  {{1, W_EMP, W_LASER}, {2, W_CLOAK, W_TORPEDO}, {3, W_TORPEDO, W_GRENADE}},
+  {{3, W_TRIPLE_TORPEDO, W_GRENADE}, {4, W_TORPEDO, W_GRENADE}, {4, W_TRIPLE_TORPEDO, W_SHIELD}},
+  {{1, W_LASER, W_EMP}, {1, W_LASER, W_EMP}, {1, W_LASER, W_EMP}},
+  {{2, W_EMP, W_AUTODESTRUCT}, {4, W_TORPEDO, W_GRENADE}, {5, W_GRENADE, W_SHIELD}},
+};
+
+__constant__ float c_SPAWN_X[7] = {
+  0.0f, ARENA_MIN_X + 61.0f, ARENA_MIN_X, ARENA_MIN_X,
+  ARENA_MAX_X - 61.0f, ARENA_MAX_X, ARENA_MAX_X
+};
+__constant__ float c_SPAWN_Y[7] = {
+  0.0f, ARENA_MIN_Y, ARENA_MIN_Y, ARENA_MIN_Y + 61.0f,
+  ARENA_MAX_Y - 2.0f, ARENA_MAX_Y - 2.0f, ARENA_MAX_Y - 63.0f
+};
+__constant__ float c_RINGS[4] = {0.20f, 0.45f, 0.72f, 0.96f};
+
+struct Rng {
+  uint32_t a;
+  __device__ __forceinline__ float next() {
+    a += 0x6D2B79F5u;
+    uint32_t t = (a ^ (a >> 15)) * (1u | a);
+    t = (t + ((t ^ (t >> 7)) * (61u | t))) ^ t;
+    return static_cast<float>(t ^ (t >> 14)) * (1.0f / 4294967296.0f);
+  }
+  __device__ __forceinline__ int rand_int(int lo, int hi) {
+    return lo + static_cast<int>(next() * static_cast<float>(hi - lo + 1));
+  }
+};
+
+__device__ __forceinline__ float clampf(float v, float lo, float hi) {
+  return fminf(hi, fmaxf(lo, v));
+}
+__device__ __forceinline__ int clampi(int v, int lo, int hi) {
+  return v < lo ? lo : (v > hi ? hi : v);
+}
+__device__ __forceinline__ float quantize_twips(float px) {
+  return truncf(px * 20.0f) * 0.05f;
+}
+__device__ __forceinline__ float flash_rotation_deg(float dx, float dy) {
+  return (-180.0f * atan2f(dx, dy)) * (1.0f / PI);
+}
+__device__ __forceinline__ bool aabb_intersects(const AABB& a, const AABB& b) {
+  return a.xmin <= b.xmax && a.xmax >= b.xmin && a.ymin <= b.ymax && a.ymax >= b.ymin;
+}
+__device__ __forceinline__ AABB transform_rect_to_aabb_cs(
+    const AABB& rect, float x, float y, float c, float s, float scale) {
+  const float x0 = rect.xmin * scale, x1 = rect.xmax * scale;
+  const float y0 = rect.ymin * scale, y1 = rect.ymax * scale;
+  const float gx0 = x + x0 * c - y0 * s, gy0 = y + x0 * s + y0 * c;
+  const float gx1 = x + x1 * c - y0 * s, gy1 = y + x1 * s + y0 * c;
+  const float gx2 = x + x0 * c - y1 * s, gy2 = y + x0 * s + y1 * c;
+  const float gx3 = x + x1 * c - y1 * s, gy3 = y + x1 * s + y1 * c;
+  return {
+    quantize_twips(fminf(fminf(gx0, gx1), fminf(gx2, gx3))),
+    quantize_twips(fmaxf(fmaxf(gx0, gx1), fmaxf(gx2, gx3))),
+    quantize_twips(fminf(fminf(gy0, gy1), fminf(gy2, gy3))),
+    quantize_twips(fmaxf(fmaxf(gy0, gy1), fmaxf(gy2, gy3))),
+  };
+}
+
+struct Ship {
+  int8_t id, team, model, arma1, arma2;
+  int8_t alive, shield, cloaked, can_cloak, disabled;
+  int8_t exploding_ticks, last_arma;
+  float hp, max_hp, speed, x, y, prev_x, prev_y, rotation;
+  float prev_dx, prev_dy, prev_hp;
+};
+
+struct State {
+  int16_t round;
+  int8_t outcome, cenario, n_asteroids, has_bh;
+  float bh_x, bh_y;
+  AABB bh_aabb;
+  AABB ast_aabb[6];
+  Ship ships[7];
+};
+
+struct EnvSlot {
+  State st;
+  int8_t team;
+  int8_t opp_mode;
+  Rng rng;
+};
+
+struct Move {
+  float x, y, rotation, tx, ty;
+  int8_t arma, present;
+};
+
+__device__ __forceinline__ void trigger_atualiza_energia(Ship& s) {
+  if (!s.alive) return;
+  if (!(0.0f < (s.hp / s.max_hp) * 100.0f) && s.exploding_ticks == 0) {
+    s.exploding_ticks = 1;
+  }
+}
+
+__device__ void resolve_turn_dev(State& st, const Move moves[7], Rng* bh_rng) {
+  float dx[7], dy[7], ord_tx[7], ord_ty[7];
+  int8_t ord_arma[7];
+  for (int i = 0; i <= 6; ++i) {
+    dx[i] = dy[i] = ord_tx[i] = ord_ty[i] = 0.0f;
+    ord_arma[i] = 0;
+  }
+  for (int i = 1; i <= 6; ++i) {
+    if (st.ships[i].alive) {
+      st.ships[i].prev_dx = st.ships[i].x - st.ships[i].prev_x;
+      st.ships[i].prev_dy = st.ships[i].y - st.ships[i].prev_y;
+      st.ships[i].prev_hp = st.ships[i].hp;
+    }
+  }
+
+  struct Torpedo { int8_t shooter, active; float x, y, c, s, scale, bola_y, dano; };
+  struct Granada { int8_t shooter, active, exploding_frame; uint8_t hit_mask; float x, y, c, s, bola_y, vgranada, dano; };
+  struct Laser { int8_t active; float x, y, p2x, p2y, dano; };
+
+  Torpedo torps[18]; int n_torps = 0;
+  Granada grans[6]; int n_grans = 0;
+  Laser lasers[7];
+  for (int i = 1; i <= 6; ++i) lasers[i].active = 0;
+
+  AABB ship_nave_rel[7], ship_centro_rel[7], ship_nave_cache[7];
+
+  auto precompute_ship_rel = [&](int i) {
+    const Ship& s = st.ships[i];
+    const int m = (s.model >= 1 && s.model <= 5) ? s.model : 3;
+    const ShipModelSpec ms = c_MODEL_SPECS[m];
+    const float rad = s.rotation * DEG_TO_RAD;
+    const float c = __cosf(rad), sn = __sinf(rad);
+    auto rot_b = [&](const AABB& loc) -> AABB {
+      const float x0 = loc.xmin, x1 = loc.xmax, y0 = loc.ymin, y1 = loc.ymax;
+      const float gx0 = NAVE_OFF_TX + x0 * c - y0 * sn, gy0 = NAVE_OFF_TY + x0 * sn + y0 * c;
+      const float gx1 = NAVE_OFF_TX + x1 * c - y0 * sn, gy1 = NAVE_OFF_TY + x1 * sn + y0 * c;
+      const float gx2 = NAVE_OFF_TX + x0 * c - y1 * sn, gy2 = NAVE_OFF_TY + x0 * sn + y1 * c;
+      const float gx3 = NAVE_OFF_TX + x1 * c - y1 * sn, gy3 = NAVE_OFF_TY + x1 * sn + y1 * c;
+      return {
+        fminf(fminf(gx0, gx1), fminf(gx2, gx3)), fmaxf(fmaxf(gx0, gx1), fmaxf(gx2, gx3)),
+        fminf(fminf(gy0, gy1), fminf(gy2, gy3)), fmaxf(fmaxf(gy0, gy1), fmaxf(gy2, gy3))
+      };
+    };
+    ship_nave_rel[i] = rot_b({
+      fminf(ms.bounds.xmin, CENTRO_MIN), fmaxf(ms.bounds.xmax, CENTRO_MAX),
+      fminf(ms.bounds.ymin, CENTRO_MIN + ms.centro_ty), fmaxf(ms.bounds.ymax, CENTRO_MAX + ms.centro_ty)
+    });
+    ship_centro_rel[i] = rot_b({
+      CENTRO_MIN, CENTRO_MAX, CENTRO_MIN + ms.centro_ty, CENTRO_MAX + ms.centro_ty
+    });
+    ship_nave_cache[i] = {
+      quantize_twips(s.x + ship_nave_rel[i].xmin), quantize_twips(s.x + ship_nave_rel[i].xmax),
+      quantize_twips(s.y + ship_nave_rel[i].ymin), quantize_twips(s.y + ship_nave_rel[i].ymax)
+    };
+  };
+
+  auto update_ship_nave = [&](int i) {
+    const Ship& s = st.ships[i];
+    const AABB& r = ship_nave_rel[i];
+    ship_nave_cache[i] = {
+      quantize_twips(s.x + r.xmin), quantize_twips(s.x + r.xmax),
+      quantize_twips(s.y + r.ymin), quantize_twips(s.y + r.ymax)
+    };
+  };
+
+  auto fast_ship_centro = [&](int i) -> AABB {
+    const Ship& s = st.ships[i];
+    const AABB& r = ship_centro_rel[i];
+    return {
+      quantize_twips(s.x + r.xmin), quantize_twips(s.x + r.xmax),
+      quantize_twips(s.y + r.ymin), quantize_twips(s.y + r.ymax)
+    };
+  };
+
+  auto advance_exp = [&]() {
+    for (int i = 1; i <= 6; ++i) {
+      Ship& s = st.ships[i];
+      if (!s.alive || s.exploding_ticks == 0) continue;
+      if (++s.exploding_ticks >= 6) {
+        s.alive = 0;
+        if (s.hp < 0.0f) s.hp = 0.0f;
+        lasers[i].active = 0;
+      }
+    }
+  };
+
+  for (int i = 1; i <= 6; ++i) {
+    Ship& s = st.ships[i];
+    if (!s.alive) continue;
+    s.prev_x = s.x; s.prev_y = s.y; s.disabled = 0;
+    const Move& m = moves[i];
+    if (!m.present) {
+      s.shield = 0; s.cloaked = 0; ord_arma[i] = W_NONE;
+      precompute_ship_rel(i);
+      continue;
+    }
+    s.rotation = m.rotation;
+    s.cloaked = (m.arma == W_CLOAK && s.can_cloak) ? 1 : 0;
+    s.can_cloak = s.cloaked ? 0 : 1;
+    dx[i] = m.x - s.x; dy[i] = m.y - s.y;
+    ord_arma[i] = m.arma; ord_tx[i] = m.tx; ord_ty[i] = m.ty;
+    precompute_ship_rel(i);
+  }
+
+  for (int i = 1; i <= 6; ++i) {
+    Ship& s = st.ships[i];
+    if (!s.alive) continue;
+    if (ord_arma[i] == W_TORPEDO) {
+      const float rot = flash_rotation_deg(ord_tx[i] - s.x, ord_ty[i] - s.y);
+      const float rad = rot * DEG_TO_RAD;
+      torps[n_torps++] = {(int8_t)i, 1, s.x, s.y, __cosf(rad), __sinf(rad), 1.0f, 0.0f, DANOTORPEDO};
+    } else if (ord_arma[i] == W_GRENADE) {
+      const float rot = flash_rotation_deg(ord_tx[i] - s.x, ord_ty[i] - s.y);
+      const float rad = rot * DEG_TO_RAD;
+      const float d = hypotf(ord_tx[i] - s.x, ord_ty[i] - s.y);
+      grans[n_grans++] = {(int8_t)i, 1, 0, 0, s.x, s.y, __cosf(rad), __sinf(rad), 0.0f, d * (1.0f / SIM_STEPS), DANOGRANADA};
+    } else if (ord_arma[i] == W_TRIPLE_TORPEDO) {
+      const float br = flash_rotation_deg(ord_tx[i] - s.x, ord_ty[i] - s.y);
+      for (int j = 0; j < 3; ++j) {
+        const float rot = -30.0f + 30.0f * j + br;
+        const float rad = rot * DEG_TO_RAD;
+        torps[n_torps++] = {(int8_t)i, 1, s.x, s.y, __cosf(rad), __sinf(rad), TRIPLE_SCALE, 0.0f, DANOTORPEDO * (1.0f / 3.0f)};
+      }
+    } else if (ord_arma[i] == W_SHIELD) {
+      s.shield = 1;
+    }
+  }
+
+  auto step_grans = [&]() {
+    for (int g = 0; g < n_grans; ++g) {
+      Granada& gran = grans[g];
+      if (!gran.active) continue;
+      gran.bola_y = quantize_twips(gran.bola_y + gran.vgranada);
+      AABB lb = {-3.05f, 3.05f, -3.05f, 3.05f};
+      if (gran.exploding_frame >= 2) {
+        if (gran.exploding_frame >= 13) { gran.active = 0; continue; }
+        const float sc = c_GRAN_EXP_SCALES[min(10, (int)gran.exploding_frame - 2)];
+        lb = {-24.8f * sc, 24.65f * sc, -24.65f * sc, 24.75f * sc};
+      }
+      const AABB ga = transform_rect_to_aabb_cs(
+        {lb.xmin, lb.xmax, lb.ymin + gran.bola_y, lb.ymax + gran.bola_y},
+        gran.x, gran.y, gran.c, gran.s, 1.0f);
+      for (int j = 1; j <= 6; ++j) {
+        if (j == gran.shooter || !st.ships[j].alive || (gran.hit_mask & (1u << j))) continue;
+        if (aabb_intersects(ga, ship_nave_cache[j])) {
+          gran.hit_mask |= (1u << j);
+          if (gran.exploding_frame == 0) gran.exploding_frame = 2;
+          st.ships[j].hp -= gran.dano * (st.ships[j].shield ? 0.5f : 1.0f);
+          trigger_atualiza_energia(st.ships[j]);
+        }
+      }
+      if (gran.exploding_frame >= 2 && ++gran.exploding_frame >= 13) gran.active = 0;
+    }
+  };
+
+  auto step_torps = [&]() {
+    for (int t = 0; t < n_torps; ++t) {
+      Torpedo& torp = torps[t];
+      if (!torp.active) continue;
+      torp.bola_y = quantize_twips(torp.bola_y + VTORPEDO);
+      const AABB ta = transform_rect_to_aabb_cs(
+        {TORP_BOLA_MIN, TORP_BOLA_MAX, TORP_BOLA_MIN + torp.bola_y, TORP_BOLA_MAX + torp.bola_y},
+        torp.x, torp.y, torp.c, torp.s, torp.scale);
+      if (ta.xmin > ARENA_MAX_X + 250.0f || ta.xmax < ARENA_MIN_X - 250.0f ||
+          ta.ymin > ARENA_MAX_Y + 250.0f || ta.ymax < ARENA_MIN_Y - 250.0f) {
+        torp.active = 0; continue;
+      }
+      bool hit = false;
+      for (int j = 1; j <= 6; ++j) {
+        if (j == torp.shooter || !st.ships[j].alive) continue;
+        if (aabb_intersects(ta, ship_nave_cache[j])) {
+          st.ships[j].hp -= torp.dano * (st.ships[j].shield ? 0.5f : 1.0f);
+          trigger_atualiza_energia(st.ships[j]);
+          torp.active = 0; hit = true; break;
+        }
+      }
+      if (!hit && st.cenario == 1 && st.n_asteroids > 1) {
+        for (int k = 1; k < st.n_asteroids; ++k) {
+          if (aabb_intersects(ta, st.ast_aabb[k])) { torp.active = 0; break; }
+        }
+      }
+    }
+  };
+
+  for (int step = 1; step <= MOVEMENT_FRAMES; ++step) {
+    if (step == LASER_START_STEP) {
+      for (int i = 1; i <= 6; ++i) {
+        if (st.ships[i].alive && ord_arma[i] == W_LASER) {
+          lasers[i] = {1, st.ships[i].x, st.ships[i].y, ord_tx[i], ord_ty[i], DANOLASER};
+        }
+      }
+    }
+    if (step == LASER_END_STEP + 1) {
+      for (int i = 1; i <= 6; ++i) lasers[i].active = 0;
+    }
+    step_torps();
+    step_grans();
+    for (int i = 1; i <= 6; ++i) {
+      if (!lasers[i].active || !st.ships[i].alive) continue;
+      lasers[i].x = st.ships[i].x; lasers[i].y = st.ships[i].y;
+      const float lrad = flash_rotation_deg(lasers[i].p2x - lasers[i].x, lasers[i].p2y - lasers[i].y) * DEG_TO_RAD;
+      const float lc = __cosf(lrad), ls = __sinf(lrad);
+      for (int j = 1; j <= 6; ++j) {
+        if (j == i || !st.ships[j].alive) continue;
+        const AABB& ta = ship_nave_cache[j];
+        for (int g = 0; g < 23; ++g) {
+          const float ty = c_LASER_GAMBI_TY[g];
+          if (aabb_intersects(transform_rect_to_aabb_cs({-1.0f, 1.0f, ty - 1.0f, ty + 1.0f}, lasers[i].x, lasers[i].y, lc, ls, 1.0f), ta)) {
+            st.ships[j].hp -= lasers[i].dano * (st.ships[j].shield ? 0.5f : 1.0f);
+            trigger_atualiza_energia(st.ships[j]);
+            break;
+          }
+        }
+      }
+    }
+    for (int i = 1; i <= 6; ++i) {
+      Ship& si = st.ships[i];
+      if (!si.alive) continue;
+      si.x = quantize_twips(si.x + dx[i] * (1.0f / SIM_STEPS));
+      si.y = quantize_twips(si.y + dy[i] * (1.0f / SIM_STEPS));
+      update_ship_nave(i);
+      const AABB ci = fast_ship_centro(i);
+      for (int j = 1; j <= 6; ++j) {
+        if (i == j || !st.ships[j].alive) continue;
+        if (aabb_intersects(ci, ship_nave_cache[j])) {
+          si.hp -= st.ships[j].max_hp * 0.01f; trigger_atualiza_energia(si);
+          st.ships[j].hp -= si.max_hp * 0.01f; trigger_atualiza_energia(st.ships[j]);
+        }
+      }
+      if (st.cenario == 1 && st.n_asteroids > 1) {
+        for (int k = 1; k < st.n_asteroids; ++k) {
+          if (aabb_intersects(ci, st.ast_aabb[k])) {
+            si.hp -= DANOASTEROIDE; trigger_atualiza_energia(si);
+          }
+        }
+      }
+      if (st.cenario == 2 && st.has_bh && aabb_intersects(ci, st.bh_aabb)) {
+        if (bh_rng) {
+          si.x = rintf(ARENA_MIN_X + 30.0f + bh_rng->next() * (ARENA_WIDTH - 60.0f));
+          si.y = rintf(ARENA_MIN_Y + 30.0f + bh_rng->next() * (ARENA_HEIGHT - 60.0f));
+        } else {
+          si.x = ARENA_MIN_X + ARENA_WIDTH * 0.5f;
+          si.y = ARENA_MIN_Y + ARENA_HEIGHT * 0.5f;
+        }
+        dx[i] = 0.0f; dy[i] = 0.0f;
+        update_ship_nave(i);
+      }
+    }
+    advance_exp();
+  }
+
+  struct Burst { int8_t frame; float x, y, dano; };
+  Burst ads[6]; int n_ads = 0;
+  Burst emps[6]; int n_emps = 0;
+  for (int i = 1; i <= 6; ++i) {
+    Ship& s = st.ships[i];
+    if (!s.alive) continue;
+    if (ord_arma[i] == W_SHIELD) s.shield = 0;
+    else if (ord_arma[i] == W_AUTODESTRUCT) {
+      ads[n_ads++] = {2, s.x, s.y, DANOAUTODESTRUCT};
+      s.hp = 0.0f; s.alive = 0;
+    } else if (ord_arma[i] == W_EMP) {
+      emps[n_emps++] = {2, s.x, s.y, 0.0f};
+    } else if (ord_arma[i] == W_GRENADE) {
+      for (int g = 0; g < n_grans; ++g) {
+        if (grans[g].shooter == i && grans[g].active && grans[g].exploding_frame == 0)
+          grans[g].exploding_frame = 2;
+      }
+    }
+  }
+  for (int i = 1; i <= 6; ++i) {
+    if (!st.ships[i].alive) continue;
+    const AABB ci = fast_ship_centro(i);
+    for (int j = 1; j <= 6; ++j) {
+      if (i == j || !st.ships[j].alive) continue;
+      if (aabb_intersects(ci, ship_nave_cache[j])) {
+        const float d = st.ships[j].shield ? 0.5f : 1.0f;
+        st.ships[i].hp -= st.ships[j].max_hp * d; trigger_atualiza_energia(st.ships[i]);
+        st.ships[j].hp -= st.ships[i].max_hp * d; trigger_atualiza_energia(st.ships[j]);
+      }
+    }
+  }
+  for (int pt = 0; pt < POST_TURN_TICKS; ++pt) {
+    for (int e = 0; e < n_emps; ++e) {
+      if (emps[e].frame++ == 2) {
+        const AABB eb = {emps[e].x - 50.5f, emps[e].x + 69.65f, emps[e].y - 61.2f, emps[e].y + 58.95f};
+        for (int j = 1; j <= 6; ++j) {
+          if (st.ships[j].alive && aabb_intersects(eb, ship_nave_cache[j])) st.ships[j].disabled = 1;
+        }
+      }
+    }
+    for (int a = 0; a < n_ads; ++a) {
+      if (ads[a].frame++ == 6) {
+        const AABB ab = {ads[a].x - 48.5f, ads[a].x + 48.5f, ads[a].y - 48.5f, ads[a].y + 48.5f};
+        for (int j = 1; j <= 6; ++j) {
+          if (st.ships[j].alive && aabb_intersects(ab, ship_nave_cache[j])) {
+            st.ships[j].hp -= ads[a].dano; trigger_atualiza_energia(st.ships[j]);
+          }
+        }
+      }
+    }
+    step_torps(); step_grans(); advance_exp();
+    if (pt >= 6) {
+      bool any_act = false;
+      for (int t = 0; t < n_torps; ++t) if (torps[t].active) { any_act = true; break; }
+      if (!any_act) for (int g = 0; g < n_grans; ++g) if (grans[g].active) { any_act = true; break; }
+      if (!any_act) for (int i = 1; i <= 6; ++i) if (st.ships[i].alive && st.ships[i].exploding_ticks > 0) { any_act = true; break; }
+      if (!any_act) break;
+    }
+  }
+  for (int i = 1; i <= 6; ++i) {
+    if (st.ships[i].alive && st.ships[i].exploding_ticks > 0) {
+      st.ships[i].alive = 0;
+      if (st.ships[i].hp < 0.0f) st.ships[i].hp = 0.0f;
+    }
+    if (st.ships[i].alive) st.ships[i].last_arma = ord_arma[i];
+  }
+
+  int m1 = 0, m2 = 0;
+  for (int i = 1; i <= 3; ++i) if (!st.ships[i].alive) m1++;
+  for (int i = 4; i <= 6; ++i) if (!st.ships[i].alive) m2++;
+  if (m1 >= 3 && m2 >= 3) st.outcome = 3;
+  else if (m1 >= 3) st.outcome = 2;
+  else if (m2 >= 3) st.outcome = 1;
+  else { st.outcome = 0; st.round += 1; }
+}
+
+__device__ void reset_env_slot_dev(EnvSlot& slot, uint32_t seed, int opp_mode, int team) {
+  slot.rng.a = seed ? seed : 1u;
+  slot.team = (int8_t)team;
+  slot.opp_mode = (int8_t)opp_mode;
+  State& st = slot.st;
+  st.round = 1;
+  st.outcome = 0;
+  st.n_asteroids = 0;
+  st.has_bh = 0;
+  st.bh_x = st.bh_y = 0.0f;
+  const float sc_u = slot.rng.next();
+  st.cenario = (sc_u < 0.55f) ? 0 : ((sc_u < 0.85f) ? 1 : 2);
+  if (st.cenario == 1) {
+    st.n_asteroids = (int8_t)slot.rng.rand_int(3, 5);
+    for (int k = 0; k < st.n_asteroids; ++k) {
+      const float ax = (float)slot.rng.rand_int(110, 520);
+      const float ay = (float)slot.rng.rand_int(100, 390);
+      const int fr = slot.rng.rand_int(1, 5);
+      const AstFrameSpec af = c_AST_FRAMES[fr];
+      st.ast_aabb[k] = {ax + af.tx, ax + af.tx + 95.5f * af.sx, ay + af.ty, ay + af.ty + 71.6f * af.sy};
+    }
+  } else if (st.cenario == 2) {
+    st.has_bh = 1;
+    st.bh_x = (float)slot.rng.rand_int(145, 465);
+    st.bh_y = (float)slot.rng.rand_int(105, 355);
+    st.bh_aabb = {st.bh_x + 4.000259f, st.bh_x + 64.000015f, st.bh_y + 4.000259f, st.bh_y + 64.000183f};
+  }
+  auto pick_loadout = [&](bool allow_m5_bias) -> int {
+    if (allow_m5_bias && slot.rng.next() < 0.35f) return 5;
+    return (slot.rng.next() < 0.78f) ? slot.rng.rand_int(0, 5) : slot.rng.rand_int(6, 9);
+  };
+  const int l1 = pick_loadout(false);
+  const int l2 = pick_loadout(opp_mode >= 3);
+  for (int i = 1; i <= 6; ++i) {
+    const int tm = (i <= 3) ? 1 : 2;
+    const int idx = (i - 1) % 3;
+    const int lid = (tm == 1) ? l1 : l2;
+    const int m = c_PRESET_LOADOUTS[lid][idx][0];
+    Ship& s = st.ships[i];
+    s.id = (int8_t)i; s.team = (int8_t)tm; s.model = (int8_t)m;
+    s.arma1 = (int8_t)c_PRESET_LOADOUTS[lid][idx][1];
+    s.arma2 = (int8_t)c_PRESET_LOADOUTS[lid][idx][2];
+    s.hp = s.max_hp = s.prev_hp = c_MODEL_SPECS[m].max_hp;
+    s.speed = c_MODEL_SPECS[m].speed;
+    s.x = s.prev_x = c_SPAWN_X[i];
+    s.y = s.prev_y = c_SPAWN_Y[i];
+    s.rotation = (tm == 1) ? 315.0f : 135.0f;
+    s.alive = 1; s.shield = 0; s.cloaked = 0; s.can_cloak = 1; s.disabled = 0;
+    s.exploding_ticks = 0; s.last_arma = W_NONE;
+    s.prev_dx = s.prev_dy = 0.0f;
+  }
+}
+
+__device__ void write_obs_12x20_dev(const State& st, int team, float* out) {
+  for (int i = 0; i < OBS_FLAT; ++i) out[i] = 0.0f;
+  const float flip = (team == 2) ? -1.0f : 1.0f;
+  const float cx = ARENA_MIN_X + ARENA_WIDTH * 0.5f;
+  const float cy = ARENA_MIN_Y + ARENA_HEIGHT * 0.5f;
+  const float inv_hw = 1.0f / (ARENA_WIDTH * 0.5f);
+  const float inv_hh = 1.0f / (ARENA_HEIGHT * 0.5f);
+  const float r_norm = fminf(1.0f, st.round * (1.0f / 30.0f));
+  const int own_base = (team == 1) ? 1 : 4;
+  const int opp_base = (team == 1) ? 4 : 1;
+
+  auto write_ship = [&](int tok, const Ship& s, bool is_enemy) {
+    if (!s.alive) return;
+    float* p = out + tok * OBS_FEAT_DIM;
+    const float sx = (is_enemy && s.cloaked) ? s.prev_x : s.x;
+    const float sy = (is_enemy && s.cloaked) ? s.prev_y : s.y;
+    const float inv_mhp = 1.0f / fmaxf(1.0f, s.max_hp);
+    p[0] = 1.0f;
+    p[1] = is_enemy ? -1.0f : 1.0f;
+    p[2] = fmaxf(0.0f, s.hp) * inv_mhp;
+    p[3] = ((sx - cx) * inv_hw) * flip;
+    p[4] = ((sy - cy) * inv_hh) * flip;
+    p[5] = ((sx - s.prev_x) * (1.0f / 360.0f)) * flip;
+    p[6] = ((sy - s.prev_y) * (1.0f / 360.0f)) * flip;
+    p[7] = s.speed * (1.0f / 360.0f);
+    p[8] = s.disabled ? 1.0f : 0.0f;
+    p[9] = is_enemy ? (s.cloaked ? 1.0f : 0.0f) : (s.can_cloak ? 1.0f : 0.0f);
+    p[10] = (s.arma1 == W_LASER || s.arma2 == W_LASER) ? 1.0f : 0.0f;
+    p[11] = (s.arma1 == W_TORPEDO || s.arma2 == W_TORPEDO || s.arma1 == W_TRIPLE_TORPEDO || s.arma2 == W_TRIPLE_TORPEDO) ? 1.0f : 0.0f;
+    p[12] = (s.arma1 == W_GRENADE || s.arma2 == W_GRENADE) ? 1.0f : 0.0f;
+    p[13] = (s.arma1 == W_EMP || s.arma2 == W_EMP) ? 1.0f : 0.0f;
+    p[14] = (s.arma1 == W_SHIELD || s.arma2 == W_SHIELD) ? 1.0f : 0.0f;
+    p[15] = r_norm;
+    p[16] = (s.prev_dx * (1.0f / 360.0f)) * flip;
+    p[17] = (s.prev_dy * (1.0f / 360.0f)) * flip;
+    p[18] = s.last_arma * 0.125f;
+    p[19] = (s.hp - s.prev_hp) * inv_mhp;
+  };
+
+  for (int i = 0; i < 3; ++i) {
+    write_ship(i, st.ships[own_base + i], false);
+    write_ship(3 + i, st.ships[opp_base + i], true);
+  }
+  if (st.cenario == 1) {
+    for (int k = 1; k < st.n_asteroids && k <= 5; ++k) {
+      float* p = out + (6 + (k - 1)) * OBS_FEAT_DIM;
+      const float ax = (st.ast_aabb[k].xmin + st.ast_aabb[k].xmax) * 0.5f;
+      const float ay = (st.ast_aabb[k].ymin + st.ast_aabb[k].ymax) * 0.5f;
+      p[0] = 1.0f; p[1] = 0.0f;
+      p[3] = ((ax - cx) * inv_hw) * flip;
+      p[4] = ((ay - cy) * inv_hh) * flip;
+      p[15] = r_norm;
+    }
+  } else if (st.cenario == 2 && st.has_bh) {
+    float* p = out + 11 * OBS_FEAT_DIM;
+    const float bx = (st.bh_aabb.xmin + st.bh_aabb.xmax) * 0.5f;
+    const float by = (st.bh_aabb.ymin + st.bh_aabb.ymax) * 0.5f;
+    p[0] = 1.0f; p[1] = 0.5f;
+    p[3] = ((bx - cx) * inv_hw) * flip;
+    p[4] = ((by - cy) * inv_hh) * flip;
+    p[15] = r_norm;
+  }
+}
+
+__device__ void build_bot_opponent_moves_dev(
+    const State& st, int opp_team, int mode, Rng& rng, Move out[7]) {
+  const int base = (opp_team == 1) ? 1 : 4;
+  const int tgt_base = (opp_team == 1) ? 4 : 1;
+  const float jitter = (mode == 0) ? 85.0f : (mode == 1) ? 35.0f : (mode == 2) ? 4.0f : 1.5f;
+  const float lead = (mode == 0) ? 0.0f : (mode == 1) ? 0.08f : (mode == 2) ? 0.16f : 0.25f;
+
+  int focus = -1; float best_hp = 1e18f;
+  for (int e = 0; e < 3; ++e) {
+    const Ship& es = st.ships[tgt_base + e];
+    if (es.alive && es.hp < best_hp) { best_hp = es.hp; focus = tgt_base + e; }
+  }
+
+  for (int k = 0; k < 3; ++k) {
+    const int sid = base + k;
+    const Ship& s = st.ships[sid];
+    if (!s.alive) { out[sid].present = 0; continue; }
+    if (s.disabled || focus < 0) {
+      out[sid] = {rintf(s.x), rintf(s.y), rintf(s.rotation), rintf(s.x), rintf(s.y), W_NONE, 1};
+      continue;
+    }
+    int tid = focus;
+    if (mode < 2) {
+      float md = 1e18f;
+      for (int e = 0; e < 3; ++e) {
+        const Ship& es = st.ships[tgt_base + e];
+        if (!es.alive) continue;
+        const float d = hypotf(es.x - s.x, es.y - s.y);
+        if (d < md) { md = d; tid = tgt_base + e; }
+      }
+    }
+    const Ship& es = st.ships[tid];
+    const float ang = atan2f(es.y - s.y, es.x - s.x);
+    const float strafe = (mode == 0) ? (ang + (rng.next() - 0.5f) * 2.4f)
+                                     : (ang + ((rng.next() < 0.5f ? 1.0f : -1.0f) * 1.15f));
+    const float step = s.speed * ((mode == 0) ? 0.65f : 0.85f);
+    const float nx = clampf(rintf(s.x + __cosf(strafe) * step), ARENA_MIN_X + 18.0f, ARENA_MAX_X - 18.0f);
+    const float ny = clampf(rintf(s.y + __sinf(strafe) * step), ARENA_MIN_Y + 18.0f, ARENA_MAX_Y - 18.0f);
+    const float tx = clampf(rintf(es.x + (es.x - es.prev_x) * lead + (rng.next() - 0.5f) * 2.0f * jitter), ARENA_MIN_X, ARENA_MAX_X);
+    const float ty = clampf(rintf(es.y + (es.y - es.prev_y) * lead + (rng.next() - 0.5f) * 2.0f * jitter), ARENA_MIN_Y, ARENA_MAX_Y);
+    int8_t arma = (s.arma1 == W_TORPEDO || s.arma2 == W_TORPEDO) ? W_TORPEDO : s.arma1;
+    if (mode >= 3) {
+      const bool has_gren = (s.arma1 == W_GRENADE || s.arma2 == W_GRENADE);
+      const bool has_emp = (s.arma1 == W_EMP || s.arma2 == W_EMP);
+      const float dist_end = hypotf(es.x - nx, es.y - ny);
+      if (has_emp && dist_end < 65.0f) arma = W_EMP;
+      else if (has_gren && (st.cenario == 1 || arma != W_TORPEDO)) arma = W_GRENADE;
+    } else if (mode == 0 && rng.next() < 0.5f) {
+      arma = s.arma2;
+    }
+    if (arma == W_CLOAK && !s.can_cloak) arma = (s.arma1 == W_CLOAK) ? s.arma2 : s.arma1;
+    out[sid] = {nx, ny, rintf(flash_rotation_deg(tx - nx, ty - ny)), tx, ty, arma, 1};
+  }
+}
+
+__device__ void decode_agent_actions_dev(
+    const State& st, int team, const int32_t* act_12, Move out[7]) {
+  const float flip = (team == 2) ? -1.0f : 1.0f;
+  const int base = (team == 1) ? 1 : 4;
+  const int opp_base = (team == 1) ? 4 : 1;
+
+  int fallback_opp = -1;
+  for (int e = 0; e < 3; ++e) {
+    if (st.ships[opp_base + e].alive) { fallback_opp = opp_base + e; break; }
+  }
+
+  for (int k = 0; k < 3; ++k) {
+    const int sid = base + k;
+    const Ship& s = st.ships[sid];
+    if (!s.alive) { out[sid].present = 0; continue; }
+    if (s.disabled || fallback_opp < 0) {
+      out[sid] = {rintf(s.x), rintf(s.y), rintf(s.rotation), rintf(s.x), rintf(s.y), W_NONE, 1};
+      continue;
+    }
+    const int bin = clampi(act_12[k * 4 + 0], 0, 63);
+    const int ti  = clampi(act_12[k * 4 + 1], 0, 2);
+    const int ws  = clampi(act_12[k * 4 + 2], 0, 1);
+    const int am  = clampi(act_12[k * 4 + 3], 0, 8);
+
+    const float rad = c_RINGS[bin >> 4];
+    const float ang = ((bin & 15) * (1.0f / 16.0f)) * 2.0f * PI;
+    float nx = clampf(s.x + __cosf(ang) * rad * flip * s.speed, ARENA_MIN_X, ARENA_MAX_X);
+    float ny = clampf(s.y + __sinf(ang) * rad * flip * s.speed, ARENA_MIN_Y, ARENA_MAX_Y);
+    const float d = hypotf(nx - s.x, ny - s.y);
+    if (d > s.speed && d > 1e-6f) {
+      nx = clampf(s.x + (nx - s.x) * (s.speed / d), ARENA_MIN_X, ARENA_MAX_X);
+      ny = clampf(s.y + (ny - s.y) * (s.speed / d), ARENA_MIN_Y, ARENA_MAX_Y);
+    }
+    nx = rintf(nx); ny = rintf(ny);
+
+    const int tid = st.ships[opp_base + ti].alive ? (opp_base + ti) : fallback_opp;
+    const Ship& tgt = st.ships[tid];
+    const float ex = tgt.cloaked ? tgt.prev_x : tgt.x;
+    const float ey = tgt.cloaked ? tgt.prev_y : tgt.y;
+    const float vx = ex - tgt.prev_x;
+    const float vy = ey - tgt.prev_y;
+
+    float aim_x = ex, aim_y = ey;
+    if (am == 1) { aim_x = ex + vx * 0.25f; aim_y = ey + vy * 0.25f; }
+    else if (am == 2) { aim_x = ex + vx * 0.55f; aim_y = ey + vy * 0.55f; }
+    else if (am == 3) { aim_x = ex + vx * 0.90f; aim_y = ey + vy * 0.90f; }
+    else if (am >= 4) {
+      const float los_x = ex - s.x, los_y = ey - s.y;
+      const float los_d = fmaxf(1.0f, hypotf(los_x, los_y));
+      const float ux = los_x / los_d, uy = los_y / los_d;
+      const float px = -uy, py = ux;
+      if (am == 4) { aim_x = ex + px * 45.0f; aim_y = ey + py * 45.0f; }
+      else if (am == 5) { aim_x = ex - px * 45.0f; aim_y = ey - py * 45.0f; }
+      else if (am == 6) { aim_x = ex + px * 95.0f; aim_y = ey + py * 95.0f; }
+      else if (am == 7) { aim_x = ex - px * 95.0f; aim_y = ey - py * 95.0f; }
+      else { aim_x = ex - ux * 45.0f; aim_y = ey - uy * 45.0f; }
+    }
+    const float tx = clampf(rintf(aim_x), ARENA_MIN_X, ARENA_MAX_X);
+    const float ty = clampf(rintf(aim_y), ARENA_MIN_Y, ARENA_MAX_Y);
+
+    int8_t arma = (ws == 0) ? s.arma1 : s.arma2;
+    if (arma == W_CLOAK && !s.can_cloak) arma = (ws == 0) ? s.arma2 : s.arma1;
+    out[sid] = {nx, ny, rintf(flash_rotation_deg(tx - nx, ty - ny)), tx, ty, arma, 1};
+  }
+}
+
+// ============================ CUDA KERNELS ============================
+
+__global__ void k_vec_reset(EnvSlot* envs, int N, int opp_mode, uint32_t base_seed, float* obs_out) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= N) return;
+  reset_env_slot_dev(envs[i], base_seed + (uint32_t)i * 17u, opp_mode, (i % 2 == 0) ? 1 : 2);
+  write_obs_12x20_dev(envs[i].st, envs[i].team, obs_out + i * OBS_FLAT);
+}
+
+__global__ void k_vec_get_opp_obs(const EnvSlot* envs, int N, float* opp_obs_out) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= N) return;
+  const int opp_tm = (envs[i].team == 1) ? 2 : 1;
+  write_obs_12x20_dev(envs[i].st, opp_tm, opp_obs_out + i * OBS_FLAT);
+}
+
+__global__ void k_vec_step(
+    EnvSlot* envs, int N, const int32_t* actions_in, int opp_mode, uint32_t next_seed_base,
+    float* obs_out, float* rew_out, int32_t* done_out, int32_t* win_out) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= N) return;
+  EnvSlot slot = envs[i];
+  const int tm = slot.team;
+  const int opp_tm = (tm == 1) ? 2 : 1;
+
+  float hp_own_0 = 0.0f, hp_opp_0 = 0.0f;
+  for (int s = 1; s <= 6; ++s) if (slot.st.ships[s].alive) {
+    if (slot.st.ships[s].team == tm) hp_own_0 += slot.st.ships[s].hp;
+    else hp_opp_0 += slot.st.ships[s].hp;
+  }
+
+  Move combined[7];
+  for (int s = 0; s <= 6; ++s) combined[s].present = 0;
+  decode_agent_actions_dev(slot.st, tm, actions_in + i * 12, combined);
+  build_bot_opponent_moves_dev(slot.st, opp_tm, opp_mode, slot.rng, combined);
+  resolve_turn_dev(slot.st, combined, &slot.rng);
+
+  float hp_own_1 = 0.0f, hp_opp_1 = 0.0f;
+  for (int s = 1; s <= 6; ++s) if (slot.st.ships[s].alive) {
+    if (slot.st.ships[s].team == tm) hp_own_1 += slot.st.ships[s].hp;
+    else hp_opp_1 += slot.st.ships[s].hp;
+  }
+
+  float reward = ((hp_opp_0 - hp_opp_1) - (hp_own_0 - hp_own_1)) * (1.0f / 9600.0f);
+  const bool done = (slot.st.outcome != 0) || (slot.st.round > 35);
+  int win = 0;
+  if (done) {
+    if ((tm == 1 && slot.st.outcome == 1) || (tm == 2 && slot.st.outcome == 2)) { reward += 1.0f; win = 1; }
+    else if ((tm == 1 && slot.st.outcome == 2) || (tm == 2 && slot.st.outcome == 1)) { reward -= 1.0f; win = -1; }
+    else if (slot.st.outcome == 0) reward += clampf((hp_own_1 - hp_opp_1) * (1.0f / 2400.0f), -0.45f, 0.45f);
+    reset_env_slot_dev(slot, next_seed_base + (uint32_t)i * 31u, opp_mode, (tm == 1) ? 2 : 1);
+  }
+  envs[i] = slot;
+  write_obs_12x20_dev(slot.st, slot.team, obs_out + i * OBS_FLAT);
+  rew_out[i] = reward;
+  done_out[i] = done ? 1 : 0;
+  win_out[i] = win;
+}
+
+__global__ void k_vec_step_selfplay(
+    EnvSlot* envs, int N, const int32_t* own_act_in, const int32_t* opp_act_in, uint32_t next_seed_base,
+    float* obs_out, float* rew_out, int32_t* done_out, int32_t* win_out) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= N) return;
+  EnvSlot slot = envs[i];
+  const int tm = slot.team;
+  const int opp_tm = (tm == 1) ? 2 : 1;
+
+  float hp_own_0 = 0.0f, hp_opp_0 = 0.0f;
+  for (int s = 1; s <= 6; ++s) if (slot.st.ships[s].alive) {
+    if (slot.st.ships[s].team == tm) hp_own_0 += slot.st.ships[s].hp;
+    else hp_opp_0 += slot.st.ships[s].hp;
+  }
+
+  Move combined[7];
+  for (int s = 0; s <= 6; ++s) combined[s].present = 0;
+  decode_agent_actions_dev(slot.st, tm, own_act_in + i * 12, combined);
+  decode_agent_actions_dev(slot.st, opp_tm, opp_act_in + i * 12, combined);
+  resolve_turn_dev(slot.st, combined, &slot.rng);
+
+  float hp_own_1 = 0.0f, hp_opp_1 = 0.0f;
+  for (int s = 1; s <= 6; ++s) if (slot.st.ships[s].alive) {
+    if (slot.st.ships[s].team == tm) hp_own_1 += slot.st.ships[s].hp;
+    else hp_opp_1 += slot.st.ships[s].hp;
+  }
+
+  float reward = ((hp_opp_0 - hp_opp_1) - (hp_own_0 - hp_own_1)) * (1.0f / 9600.0f);
+  const bool done = (slot.st.outcome != 0) || (slot.st.round > 35);
+  int win = 0;
+  if (done) {
+    if ((tm == 1 && slot.st.outcome == 1) || (tm == 2 && slot.st.outcome == 2)) { reward += 1.0f; win = 1; }
+    else if ((tm == 1 && slot.st.outcome == 2) || (tm == 2 && slot.st.outcome == 1)) { reward -= 1.0f; win = -1; }
+    else if (slot.st.outcome == 0) reward += clampf((hp_own_1 - hp_opp_1) * (1.0f / 2400.0f), -0.45f, 0.45f);
+    reset_env_slot_dev(slot, next_seed_base + (uint32_t)i * 31u, 3, (tm == 1) ? 2 : 1);
+  }
+  envs[i] = slot;
+  write_obs_12x20_dev(slot.st, slot.team, obs_out + i * OBS_FLAT);
+  rew_out[i] = reward;
+  done_out[i] = done ? 1 : 0;
+  win_out[i] = win;
+}
+
+__global__ void k_vec_eval_pairs(
+    const EnvSlot* envs, int N, int K, int M,
+    const int32_t* own_act_in, const int32_t* opp_act_in,
+    float* obs_own_out, float* obs_opp_out, float* rew_out, int32_t* done_out) {
+  const int KM = K * M;
+  const int flat_idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (flat_idx >= N * KM) return;
+  const int i = flat_idx / KM;
+  const int rem = flat_idx - i * KM;
+  const int k = rem / M;
+  const int m = rem - k * M;
+
+  EnvSlot tmp = envs[i];
+  const int tm = tmp.team;
+  const int opp_tm = (tm == 1) ? 2 : 1;
+
+  float hp_own_0 = 0.0f, hp_opp_0 = 0.0f;
+  for (int s = 1; s <= 6; ++s) if (tmp.st.ships[s].alive) {
+    if (tmp.st.ships[s].team == tm) hp_own_0 += tmp.st.ships[s].hp;
+    else hp_opp_0 += tmp.st.ships[s].hp;
+  }
+
+  Move combined[7];
+  for (int s = 0; s <= 6; ++s) combined[s].present = 0;
+  decode_agent_actions_dev(tmp.st, tm, own_act_in + (i * K + k) * 12, combined);
+  decode_agent_actions_dev(tmp.st, opp_tm, opp_act_in + (i * M + m) * 12, combined);
+  resolve_turn_dev(tmp.st, combined, &tmp.rng);
+
+  float hp_own_1 = 0.0f, hp_opp_1 = 0.0f;
+  for (int s = 1; s <= 6; ++s) if (tmp.st.ships[s].alive) {
+    if (tmp.st.ships[s].team == tm) hp_own_1 += tmp.st.ships[s].hp;
+    else hp_opp_1 += tmp.st.ships[s].hp;
+  }
+
+  float reward = ((hp_opp_0 - hp_opp_1) - (hp_own_0 - hp_own_1)) * (1.0f / 9600.0f);
+  const bool done = (tmp.st.outcome != 0) || (tmp.st.round > 35);
+  if (done) {
+    if ((tm == 1 && tmp.st.outcome == 1) || (tm == 2 && tmp.st.outcome == 2)) reward += 1.0f;
+    else if ((tm == 1 && tmp.st.outcome == 2) || (tm == 2 && tmp.st.outcome == 1)) reward -= 1.0f;
+    else if (tmp.st.outcome == 0) reward += clampf((hp_own_1 - hp_opp_1) * (1.0f / 2400.0f), -0.45f, 0.45f);
+  }
+  write_obs_12x20_dev(tmp.st, tm, obs_own_out + flat_idx * OBS_FLAT);
+  write_obs_12x20_dev(tmp.st, opp_tm, obs_opp_out + flat_idx * OBS_FLAT);
+  rew_out[flat_idx] = reward;
+  done_out[flat_idx] = done ? 1 : 0;
+}
+
+__global__ void k_vec_eval_pairs_h2(
+    const EnvSlot* envs, int N, int P,
+    const int32_t* own_t1, const int32_t* opp_t1,
+    const int32_t* own_t2, const int32_t* opp_t2,
+    float* obs_own2_out, float* obs_opp2_out, float* rew2_out, int32_t* done2_out) {
+  const int flat_idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (flat_idx >= N * P) return;
+  const int i = flat_idx / P;
+
+  EnvSlot tmp = envs[i];
+  const int tm = tmp.team;
+  const int opp_tm = (tm == 1) ? 2 : 1;
+
+  Move combined[7];
+  for (int s = 0; s <= 6; ++s) combined[s].present = 0;
+  decode_agent_actions_dev(tmp.st, tm, own_t1 + flat_idx * 12, combined);
+  decode_agent_actions_dev(tmp.st, opp_tm, opp_t1 + flat_idx * 12, combined);
+  resolve_turn_dev(tmp.st, combined, &tmp.rng);
+
+  const bool done1 = (tmp.st.outcome != 0) || (tmp.st.round > 35);
+  if (done1) {
+    write_obs_12x20_dev(tmp.st, tm, obs_own2_out + flat_idx * OBS_FLAT);
+    write_obs_12x20_dev(tmp.st, opp_tm, obs_opp2_out + flat_idx * OBS_FLAT);
+    rew2_out[flat_idx] = 0.0f;
+    done2_out[flat_idx] = 1;
+    return;
+  }
+
+  float hp_own_1 = 0.0f, hp_opp_1 = 0.0f;
+  for (int s = 1; s <= 6; ++s) if (tmp.st.ships[s].alive) {
+    if (tmp.st.ships[s].team == tm) hp_own_1 += tmp.st.ships[s].hp;
+    else hp_opp_1 += tmp.st.ships[s].hp;
+  }
+
+  for (int s = 0; s <= 6; ++s) combined[s].present = 0;
+  decode_agent_actions_dev(tmp.st, tm, own_t2 + flat_idx * 12, combined);
+  decode_agent_actions_dev(tmp.st, opp_tm, opp_t2 + flat_idx * 12, combined);
+  resolve_turn_dev(tmp.st, combined, &tmp.rng);
+
+  float hp_own_2 = 0.0f, hp_opp_2 = 0.0f;
+  for (int s = 1; s <= 6; ++s) if (tmp.st.ships[s].alive) {
+    if (tmp.st.ships[s].team == tm) hp_own_2 += tmp.st.ships[s].hp;
+    else hp_opp_2 += tmp.st.ships[s].hp;
+  }
+
+  float rew2 = ((hp_opp_1 - hp_opp_2) - (hp_own_1 - hp_own_2)) * (1.0f / 9600.0f);
+  const bool done2 = (tmp.st.outcome != 0) || (tmp.st.round > 35);
+  if (done2) {
+    if ((tm == 1 && tmp.st.outcome == 1) || (tm == 2 && tmp.st.outcome == 2)) rew2 += 1.0f;
+    else if ((tm == 1 && tmp.st.outcome == 2) || (tm == 2 && tmp.st.outcome == 1)) rew2 -= 1.0f;
+    else if (tmp.st.outcome == 0) rew2 += clampf((hp_own_2 - hp_opp_2) * (1.0f / 2400.0f), -0.45f, 0.45f);
+  }
+  write_obs_12x20_dev(tmp.st, tm, obs_own2_out + flat_idx * OBS_FLAT);
+  write_obs_12x20_dev(tmp.st, opp_tm, obs_opp2_out + flat_idx * OBS_FLAT);
+  rew2_out[flat_idx] = rew2;
+  done2_out[flat_idx] = done2 ? 1 : 0;
+}
+
+struct CudaVecPool {
+  int num_envs;
+  EnvSlot* d_envs;
+};
+
+} // namespace thorcuda
+
+// ============================ PYTORCH BINDINGS ============================
+
+static int64_t cuda_vec_create(int num_envs) {
+  auto* pool = new thorcuda::CudaVecPool();
+  pool->num_envs = std::max(1, num_envs);
+  cudaMalloc(&pool->d_envs, sizeof(thorcuda::EnvSlot) * pool->num_envs);
+  return reinterpret_cast<int64_t>(pool);
+}
+
+static void cuda_vec_destroy(int64_t handle) {
+  auto* pool = reinterpret_cast<thorcuda::CudaVecPool*>(handle);
+  if (pool) {
+    if (pool->d_envs) cudaFree(pool->d_envs);
+    delete pool;
+  }
+}
+
+static torch::Tensor cuda_vec_reset(int64_t handle, int opp_mode, int64_t base_seed) {
+  auto* pool = reinterpret_cast<thorcuda::CudaVecPool*>(handle);
+  auto opts = torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
+  auto obs = torch::empty({pool->num_envs, 12, 20}, opts);
+  const int threads = 128;
+  const int blocks = (pool->num_envs + threads - 1) / threads;
+  thorcuda::k_vec_reset<<<blocks, threads>>>(
+      pool->d_envs, pool->num_envs, opp_mode, (uint32_t)base_seed, obs.data_ptr<float>());
+  return obs;
+}
+
+static torch::Tensor cuda_vec_get_opp_obs(int64_t handle) {
+  auto* pool = reinterpret_cast<thorcuda::CudaVecPool*>(handle);
+  auto opts = torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
+  auto obs = torch::empty({pool->num_envs, 12, 20}, opts);
+  const int threads = 128;
+  const int blocks = (pool->num_envs + threads - 1) / threads;
+  thorcuda::k_vec_get_opp_obs<<<blocks, threads>>>(
+      pool->d_envs, pool->num_envs, obs.data_ptr<float>());
+  return obs;
+}
+
+static std::vector<torch::Tensor> cuda_vec_step(
+    int64_t handle, torch::Tensor actions, int opp_mode, int64_t next_seed_base) {
+  auto* pool = reinterpret_cast<thorcuda::CudaVecPool*>(handle);
+  auto act = actions.to(torch::kCUDA, torch::kInt32).contiguous();
+  auto fopts = torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
+  auto iopts = torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA);
+  auto obs  = torch::empty({pool->num_envs, 12, 20}, fopts);
+  auto rew  = torch::empty({pool->num_envs}, fopts);
+  auto done = torch::empty({pool->num_envs}, iopts);
+  auto win  = torch::empty({pool->num_envs}, iopts);
+  const int threads = 128;
+  const int blocks = (pool->num_envs + threads - 1) / threads;
+  thorcuda::k_vec_step<<<blocks, threads>>>(
+      pool->d_envs, pool->num_envs, act.data_ptr<int32_t>(), opp_mode, (uint32_t)next_seed_base,
+      obs.data_ptr<float>(), rew.data_ptr<float>(), done.data_ptr<int32_t>(), win.data_ptr<int32_t>());
+  return {obs, rew, done, win};
+}
+
+static std::vector<torch::Tensor> cuda_vec_step_selfplay(
+    int64_t handle, torch::Tensor own_act, torch::Tensor opp_act, int64_t next_seed_base) {
+  auto* pool = reinterpret_cast<thorcuda::CudaVecPool*>(handle);
+  auto own = own_act.to(torch::kCUDA, torch::kInt32).contiguous();
+  auto opp = opp_act.to(torch::kCUDA, torch::kInt32).contiguous();
+  auto fopts = torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
+  auto iopts = torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA);
+  auto obs  = torch::empty({pool->num_envs, 12, 20}, fopts);
+  auto rew  = torch::empty({pool->num_envs}, fopts);
+  auto done = torch::empty({pool->num_envs}, iopts);
+  auto win  = torch::empty({pool->num_envs}, iopts);
+  const int threads = 128;
+  const int blocks = (pool->num_envs + threads - 1) / threads;
+  thorcuda::k_vec_step_selfplay<<<blocks, threads>>>(
+      pool->d_envs, pool->num_envs, own.data_ptr<int32_t>(), opp.data_ptr<int32_t>(), (uint32_t)next_seed_base,
+      obs.data_ptr<float>(), rew.data_ptr<float>(), done.data_ptr<int32_t>(), win.data_ptr<int32_t>());
+  return {obs, rew, done, win};
+}
+
+static std::vector<torch::Tensor> cuda_vec_eval_pairs(
+    int64_t handle, torch::Tensor own_act, torch::Tensor opp_act) {
+  auto* pool = reinterpret_cast<thorcuda::CudaVecPool*>(handle);
+  const int N = pool->num_envs;
+  const int K = (int)own_act.size(1);
+  const int M = (int)opp_act.size(1);
+  auto own = own_act.to(torch::kCUDA, torch::kInt32).contiguous();
+  auto opp = opp_act.to(torch::kCUDA, torch::kInt32).contiguous();
+  auto fopts = torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
+  auto iopts = torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA);
+  auto obs_own = torch::empty({N, K, M, 12, 20}, fopts);
+  auto obs_opp = torch::empty({N, K, M, 12, 20}, fopts);
+  auto rew     = torch::empty({N, K, M}, fopts);
+  auto done    = torch::empty({N, K, M}, iopts);
+  const int total = N * K * M;
+  const int threads = 128;
+  const int blocks = (total + threads - 1) / threads;
+  thorcuda::k_vec_eval_pairs<<<blocks, threads>>>(
+      pool->d_envs, N, K, M, own.data_ptr<int32_t>(), opp.data_ptr<int32_t>(),
+      obs_own.data_ptr<float>(), obs_opp.data_ptr<float>(), rew.data_ptr<float>(), done.data_ptr<int32_t>());
+  return {obs_own, obs_opp, rew, done};
+}
+
+static std::vector<torch::Tensor> cuda_vec_eval_pairs_h2(
+    int64_t handle, torch::Tensor own_t1, torch::Tensor opp_t1,
+    torch::Tensor own_t2, torch::Tensor opp_t2) {
+  auto* pool = reinterpret_cast<thorcuda::CudaVecPool*>(handle);
+  const int N = pool->num_envs;
+  const int P = (int)own_t1.size(1);
+  auto o1 = own_t1.to(torch::kCUDA, torch::kInt32).contiguous();
+  auto e1 = opp_t1.to(torch::kCUDA, torch::kInt32).contiguous();
+  auto o2 = own_t2.to(torch::kCUDA, torch::kInt32).contiguous();
+  auto e2 = opp_t2.to(torch::kCUDA, torch::kInt32).contiguous();
+  auto fopts = torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
+  auto iopts = torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA);
+  auto obs_own2 = torch::empty({N, P, 12, 20}, fopts);
+  auto obs_opp2 = torch::empty({N, P, 12, 20}, fopts);
+  auto rew2     = torch::empty({N, P}, fopts);
+  auto done2    = torch::empty({N, P}, iopts);
+  const int total = N * P;
+  const int threads = 128;
+  const int blocks = (total + threads - 1) / threads;
+  thorcuda::k_vec_eval_pairs_h2<<<blocks, threads>>>(
+      pool->d_envs, N, P, o1.data_ptr<int32_t>(), e1.data_ptr<int32_t>(),
+      o2.data_ptr<int32_t>(), e2.data_ptr<int32_t>(),
+      obs_own2.data_ptr<float>(), obs_opp2.data_ptr<float>(),
+      rew2.data_ptr<float>(), done2.data_ptr<int32_t>());
+  return {obs_own2, obs_opp2, rew2, done2};
+}
+
+PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
+  m.def("cuda_vec_create", &cuda_vec_create, "Create GPU-resident Thorvarium env pool");
+  m.def("cuda_vec_destroy", &cuda_vec_destroy, "Destroy GPU-resident Thorvarium env pool");
+  m.def("cuda_vec_reset", &cuda_vec_reset, "Reset GPU env pool");
+  m.def("cuda_vec_get_opp_obs", &cuda_vec_get_opp_obs, "Get opponent obs on GPU");
+  m.def("cuda_vec_step", &cuda_vec_step, "Step GPU env pool vs bot");
+  m.def("cuda_vec_step_selfplay", &cuda_vec_step_selfplay, "Step GPU env pool selfplay");
+  m.def("cuda_vec_eval_pairs", &cuda_vec_eval_pairs, "Eval KxM action pairs on GPU");
+  m.def("cuda_vec_eval_pairs_h2", &cuda_vec_eval_pairs_h2, "Eval 2-ply H=2 pairs on GPU");
+}

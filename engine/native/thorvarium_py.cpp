@@ -420,7 +420,7 @@ void resolve_turn(State& st, const Move moves[7], Rng* bh_rng = nullptr) {
   }
   int m1 = 0, m2 = 0;
   for (int i = 1; i <= 3; ++i) if (!st.ships[i].alive) m1++;
-  for (int i = 3; i <= 6; ++i) if (!st.ships[i].alive) m2++;
+  for (int i = 4; i <= 6; ++i) if (!st.ships[i].alive) m2++;
   if (m1 >= 3 && m2 >= 3) st.outcome = 3;
   else if (m1 >= 3) st.outcome = 2;
   else if (m2 >= 3) st.outcome = 1;
