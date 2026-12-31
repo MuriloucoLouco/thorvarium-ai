@@ -92,6 +92,39 @@ class CudaVecThorvariumEnv:
         )
         return obs_own2, obs_opp2, rew2, done2
 
+    def rollout_continuous_gpu(
+        self,
+        own_t1: torch.Tensor,
+        opp_t1: torch.Tensor,
+        policy_w: torch.Tensor,
+        horizon: int = 5,
+        gamma: float = 0.97,
+    ):
+        """
+        Fused H=1..8 multi-turn continuous rollout 100% inside a single CUDA kernel!
+        own_t1, opp_t1: [N, P, 15] float32 CUDA tensors (3 ships x [dx_n, dy_n, aim_x_n, aim_y_n, w_logit])
+        policy_w: [6159] float32 CUDA tensor (FastRolloutPolicy 80->64->15 loaded into Shared Memory!)
+        Returns: feat_own [N, P, 80], feat_opp [N, P, 80], ret [N, P], done [N, P], depth [N, P]
+        """
+        N = self.num_envs
+        P = int(own_t1.shape[1])
+        return self.ext.cuda_vec_rollout_continuous(
+            self.handle,
+            own_t1.reshape(N, P, 15),
+            opp_t1.reshape(N, P, 15),
+            policy_w.reshape(-1),
+            int(horizon),
+            float(gamma),
+        )
+
+    def step_continuous_gpu(self, own_act: torch.Tensor, opp_act: torch.Tensor, next_seed: int = 1000):
+        return self.ext.cuda_vec_step_continuous(
+            self.handle,
+            own_act.reshape(self.num_envs, 15),
+            opp_act.reshape(self.num_envs, 15),
+            int(next_seed) & 0xFFFFFFFF,
+        )
+
     # --- Drop-in numpy-compatible wrappers ---
     def reset(self, opp_mode: int = 0, base_seed: int = 1) -> np.ndarray:
         return self.reset_gpu(opp_mode, base_seed).cpu().numpy()

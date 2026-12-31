@@ -756,6 +756,201 @@ __device__ void decode_agent_actions_dev(
   }
 }
 
+// --- 80-dim NNUE/FastPolicy feature extractor (aligned with C++ extract_features_v3) ---
+static constexpr int FAST_FEAT_DIM = 80;
+static constexpr int FAST_POL_HIDDEN = 64;
+static constexpr int FAST_POL_OUT = 15; // 3 ships x (dx_n, dy_n, aim_x_n, aim_y_n, weapon_logit)
+static constexpr int FAST_POL_PARAMS =
+    FAST_FEAT_DIM * FAST_POL_HIDDEN + FAST_POL_HIDDEN +
+    FAST_POL_HIDDEN * FAST_POL_OUT + FAST_POL_OUT; // 6,159 floats = 24.6 KB (fits in SMEM!)
+
+__device__ __forceinline__ float fast_tanh_dev(float x) {
+  x = clampf(x, -3.0f, 3.0f);
+  const float x2 = x * x;
+  return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+}
+
+__device__ void extract_features_80_dev(const State& st, int team, float out[80]) {
+  for (int i = 0; i < 80; ++i) out[i] = 0.0f;
+  const float flip = (team == 2) ? -1.0f : 1.0f;
+  const float cx = ARENA_MIN_X + ARENA_WIDTH * 0.5f;
+  const float cy = ARENA_MIN_Y + ARENA_HEIGHT * 0.5f;
+  const float inv_hw = 1.0f / (ARENA_WIDTH * 0.5f);
+  const float inv_hh = 1.0f / (ARENA_HEIGHT * 0.5f);
+
+  // Sort own/opp ships by HP desc (3 elements -> 3-element sorting network!)
+  int own_idx[3], opp_idx[3];
+  int no = 0, ne = 0;
+  for (int i = 1; i <= 6; ++i) {
+    if (st.ships[i].team == team) own_idx[no++] = i;
+    else opp_idx[ne++] = i;
+  }
+  auto key_hp = [&](int id) -> float { return st.ships[id].alive ? st.ships[id].hp : -1.0f; };
+  auto sort3 = [&](int a[3]) {
+    if (key_hp(a[0]) < key_hp(a[1])) { int t = a[0]; a[0] = a[1]; a[1] = t; }
+    if (key_hp(a[1]) < key_hp(a[2])) { int t = a[1]; a[1] = a[2]; a[2] = t; }
+    if (key_hp(a[0]) < key_hp(a[1])) { int t = a[0]; a[0] = a[1]; a[1] = t; }
+  };
+  sort3(own_idx);
+  sort3(opp_idx);
+
+  int own_alive = 0, opp_alive = 0, low_opp = 0, own_dis = 0, opp_dis = 0;
+  float own_hp = 0.0f, opp_hp = 0.0f, own_spd = 0.0f, opp_spd = 0.0f;
+  float own_cdist = 0.0f, opp_cdist = 0.0f;
+  for (int i = 0; i < 3; ++i) {
+    const Ship& s = st.ships[own_idx[i]];
+    if (s.alive) {
+      own_alive++; own_hp += fmaxf(0.0f, s.hp); own_spd += s.speed;
+      if (s.disabled) own_dis++;
+      own_cdist += hypotf(s.x - cx, s.y - cy);
+    }
+    const Ship& e = st.ships[opp_idx[i]];
+    if (e.alive) {
+      opp_alive++; opp_hp += fmaxf(0.0f, e.hp); opp_spd += e.speed;
+      if (e.hp <= e.max_hp * 0.35f) low_opp++;
+      if (e.disabled) opp_dis++;
+      opp_cdist += hypotf(e.x - cx, e.y - cy);
+    }
+  }
+
+  out[0] = own_alive * (1.0f / 3.0f);
+  out[1] = opp_alive * (1.0f / 3.0f);
+  out[2] = own_hp * (1.0f / 3600.0f);
+  out[3] = opp_hp * (1.0f / 3600.0f);
+  out[4] = (own_hp - opp_hp) * (1.0f / 3600.0f);
+  out[5] = fminf(1.0f, st.round * (1.0f / 30.0f));
+  out[6] = (st.cenario == 1) ? 1.0f : 0.0f;
+  out[7] = (st.cenario == 2) ? 1.0f : 0.0f;
+
+  auto has_w = [](const Ship& s, int w) { return s.arma1 == w || s.arma2 == w; };
+  auto write_s = [&](int off, const Ship& s, bool is_enemy) {
+    if (!s.alive) return;
+    const float sx = (is_enemy && s.cloaked) ? s.prev_x : s.x;
+    const float sy = (is_enemy && s.cloaked) ? s.prev_y : s.y;
+    out[off] = 1.0f;
+    out[off + 1] = fmaxf(0.0f, s.hp) / fmaxf(1.0f, s.max_hp);
+    out[off + 2] = ((sx - cx) * inv_hw) * flip;
+    out[off + 3] = ((sy - cy) * inv_hh) * flip;
+    out[off + 4] = s.disabled ? 1.0f : 0.0f;
+    out[off + 5] = is_enemy ? (s.cloaked ? 1.0f : 0.0f) : (s.can_cloak ? 1.0f : 0.0f);
+    out[off + 6] = has_w(s, W_LASER) ? 1.0f : 0.0f;
+    out[off + 7] = (has_w(s, W_TORPEDO) || has_w(s, W_TRIPLE_TORPEDO)) ? 1.0f : 0.0f;
+    out[off + 8] = has_w(s, W_GRENADE) ? 1.0f : 0.0f;
+    out[off + 9] = (has_w(s, W_EMP) || has_w(s, W_SHIELD)) ? 1.0f : 0.0f;
+  };
+  for (int i = 0; i < 3; ++i) {
+    write_s(8 + i * 10, st.ships[own_idx[i]], false);
+    write_s(38 + i * 10, st.ships[opp_idx[i]], true);
+  }
+
+  float min_d = 900.0f, sum_d = 0.0f;
+  int pair_cnt = 0, emp_in_range = 0;
+  for (int i = 0; i < 3; ++i) {
+    const Ship& s = st.ships[own_idx[i]];
+    if (!s.alive) continue;
+    for (int j = 0; j < 3; ++j) {
+      const Ship& e = st.ships[opp_idx[j]];
+      if (!e.alive) continue;
+      const float bx = e.cloaked ? e.prev_x : e.x;
+      const float by = e.cloaked ? e.prev_y : e.y;
+      const float d = hypotf(bx - s.x, by - s.y);
+      if (d < min_d) min_d = d;
+      sum_d += d;
+      pair_cnt++;
+      if (has_w(s, W_EMP) && d <= s.speed + 55.0f) emp_in_range++;
+    }
+  }
+  float own_spread = 0.0f, opp_spread = 0.0f;
+  int own_p = 0, opp_p = 0;
+  for (int i = 0; i < 3; ++i) if (st.ships[own_idx[i]].alive)
+    for (int j = i + 1; j < 3; ++j) if (st.ships[own_idx[j]].alive) {
+      own_spread += hypotf(st.ships[own_idx[i]].x - st.ships[own_idx[j]].x,
+                           st.ships[own_idx[i]].y - st.ships[own_idx[j]].y);
+      own_p++;
+    }
+  for (int i = 0; i < 3; ++i) if (st.ships[opp_idx[i]].alive)
+    for (int j = i + 1; j < 3; ++j) if (st.ships[opp_idx[j]].alive) {
+      opp_spread += hypotf(st.ships[opp_idx[i]].x - st.ships[opp_idx[j]].x,
+                           st.ships[opp_idx[i]].y - st.ships[opp_idx[j]].y);
+      opp_p++;
+    }
+  out[68] = fminf(1.0f, min_d * (1.0f / 750.0f));
+  out[69] = pair_cnt > 0 ? fminf(1.0f, (sum_d / pair_cnt) * (1.0f / 750.0f)) : 1.0f;
+  out[70] = own_p > 0 ? fminf(1.0f, (own_spread / own_p) * (1.0f / 500.0f)) : 0.0f;
+  out[71] = opp_p > 0 ? fminf(1.0f, (opp_spread / opp_p) * (1.0f / 500.0f)) : 0.0f;
+  out[72] = low_opp * (1.0f / 3.0f);
+  out[73] = fminf(1.0f, emp_in_range * (1.0f / 3.0f));
+  out[74] = (own_spd - opp_spd) * (1.0f / 1080.0f);
+  out[75] = 0.0f;
+  out[76] = own_dis * (1.0f / 3.0f);
+  out[77] = opp_dis * (1.0f / 3.0f);
+  out[78] = own_alive > 0 ? (own_cdist / own_alive) * (1.0f / 400.0f) : 0.0f;
+  out[79] = opp_alive > 0 ? (opp_cdist / opp_alive) * (1.0f / 400.0f) : 0.0f;
+}
+
+// --- 100% Continuous Action Decoder (HP-sorted ship order, matching extract_features_80_dev!) ---
+__device__ void decode_continuous_actions_dev(
+    const State& st, int team, const float* act_15, Move out[7]) {
+  const float flip = (team == 2) ? -1.0f : 1.0f;
+  const float cx = ARENA_MIN_X + ARENA_WIDTH * 0.5f;
+  const float cy = ARENA_MIN_Y + ARENA_HEIGHT * 0.5f;
+  const float hw = ARENA_WIDTH * 0.5f;
+  const float hh = ARENA_HEIGHT * 0.5f;
+
+  int own_idx[3]; int no = 0;
+  for (int i = 1; i <= 6; ++i) if (st.ships[i].team == team) own_idx[no++] = i;
+  auto key_hp = [&](int id) -> float { return st.ships[id].alive ? st.ships[id].hp : -1.0f; };
+  if (key_hp(own_idx[0]) < key_hp(own_idx[1])) { int t = own_idx[0]; own_idx[0] = own_idx[1]; own_idx[1] = t; }
+  if (key_hp(own_idx[1]) < key_hp(own_idx[2])) { int t = own_idx[1]; own_idx[1] = own_idx[2]; own_idx[2] = t; }
+  if (key_hp(own_idx[0]) < key_hp(own_idx[1])) { int t = own_idx[0]; own_idx[0] = own_idx[1]; own_idx[1] = t; }
+
+  for (int k = 0; k < 3; ++k) {
+    const int sid = own_idx[k];
+    const Ship& s = st.ships[sid];
+    if (!s.alive) { out[sid].present = 0; continue; }
+    if (s.disabled) {
+      out[sid] = {rintf(s.x), rintf(s.y), rintf(s.rotation), rintf(s.x), rintf(s.y), W_NONE, 1};
+      continue;
+    }
+    const float* a = act_15 + k * 5;
+    float dx_n = clampf(a[0], -1.0f, 1.0f);
+    float dy_n = clampf(a[1], -1.0f, 1.0f);
+    const float norm = hypotf(dx_n, dy_n);
+    if (norm > 1.0f) { dx_n /= norm; dy_n /= norm; }
+    const float nx = clampf(rintf(s.x + dx_n * s.speed * flip), ARENA_MIN_X, ARENA_MAX_X);
+    const float ny = clampf(rintf(s.y + dy_n * s.speed * flip), ARENA_MIN_Y, ARENA_MAX_Y);
+    const float tx = clampf(rintf(cx + clampf(a[2], -1.0f, 1.0f) * hw * flip), ARENA_MIN_X, ARENA_MAX_X);
+    const float ty = clampf(rintf(cy + clampf(a[3], -1.0f, 1.0f) * hh * flip), ARENA_MIN_Y, ARENA_MAX_Y);
+    int8_t arma = (a[4] >= 0.0f) ? s.arma1 : s.arma2;
+    if (arma == W_CLOAK && !s.can_cloak) arma = (a[4] >= 0.0f) ? s.arma2 : s.arma1;
+    out[sid] = {nx, ny, rintf(flash_rotation_deg(tx - nx, ty - ny)), tx, ty, arma, 1};
+  }
+}
+
+// --- Shared-memory FastRolloutPolicy [80 -> 64 -> 15] (~24.6 KB SMEM) ---
+__device__ void fast_policy_eval_smem(const float* __restrict__ s_w, const float feat[80], float out_15[15]) {
+  float hid[FAST_POL_HIDDEN];
+  const float* w1 = s_w;
+  const float* b1 = w1 + FAST_FEAT_DIM * FAST_POL_HIDDEN;
+  const float* w2 = b1 + FAST_POL_HIDDEN;
+  const float* b2 = w2 + FAST_POL_HIDDEN * FAST_POL_OUT;
+
+  for (int h = 0; h < FAST_POL_HIDDEN; ++h) {
+    float acc = b1[h];
+    const float* row = w1 + h * FAST_FEAT_DIM;
+    #pragma unroll 8
+    for (int i = 0; i < FAST_FEAT_DIM; ++i) acc = fmaf(row[i], feat[i], acc);
+    hid[h] = fast_tanh_dev(acc);
+  }
+  for (int o = 0; o < FAST_POL_OUT; ++o) {
+    float acc = b2[o];
+    const float* row = w2 + o * FAST_POL_HIDDEN;
+    #pragma unroll 8
+    for (int h = 0; h < FAST_POL_HIDDEN; ++h) acc = fmaf(row[h], hid[h], acc);
+    out_15[o] = fast_tanh_dev(acc);
+  }
+}
+
 // ============================ CUDA KERNELS ============================
 
 __global__ void k_vec_reset(EnvSlot* envs, int N, int opp_mode, uint32_t base_seed, float* obs_out) {
@@ -963,6 +1158,122 @@ __global__ void k_vec_eval_pairs_h2(
   done2_out[flat_idx] = done2 ? 1 : 0;
 }
 
+// --- Fused Multi-Turn (H=1..8) Continuous Rollout Kernel (100% on GPU, Shared-Mem Policy!) ---
+__global__ void k_rollout_horizon_continuous(
+    const EnvSlot* envs, int N, int P, int horizon, float gamma,
+    const float* own_t1, const float* opp_t1, const float* policy_w,
+    float* feat_own_out, float* feat_opp_out, float* ret_out, int32_t* done_out, int32_t* depth_out) {
+  __shared__ float s_pol[FAST_POL_PARAMS];
+  for (int idx = threadIdx.x; idx < FAST_POL_PARAMS; idx += blockDim.x) {
+    s_pol[idx] = policy_w[idx];
+  }
+  __syncthreads();
+
+  const int flat_idx = blockIdx.x * blockDim.x + threadIdx.x;
+  if (flat_idx >= N * P) return;
+  const int env_i = flat_idx / P;
+
+  EnvSlot tmp = envs[env_i];
+  const int tm = tmp.team;
+  const int opp_tm = (tm == 1) ? 2 : 1;
+
+  float disc = 1.0f;
+  float ret = 0.0f;
+  bool done = false;
+  int d_reached = 0;
+
+  for (int step = 0; step < horizon; ++step) {
+    float hp_own_0 = 0.0f, hp_opp_0 = 0.0f;
+    for (int s = 1; s <= 6; ++s) if (tmp.st.ships[s].alive) {
+      if (tmp.st.ships[s].team == tm) hp_own_0 += tmp.st.ships[s].hp;
+      else hp_opp_0 += tmp.st.ships[s].hp;
+    }
+
+    Move combined[7];
+    for (int s = 0; s <= 6; ++s) combined[s].present = 0;
+    if (step == 0) {
+      decode_continuous_actions_dev(tmp.st, tm, own_t1 + flat_idx * FAST_POL_OUT, combined);
+      decode_continuous_actions_dev(tmp.st, opp_tm, opp_t1 + flat_idx * FAST_POL_OUT, combined);
+    } else {
+      float f_own[80], f_opp[80], a_own[15], a_opp[15];
+      extract_features_80_dev(tmp.st, tm, f_own);
+      extract_features_80_dev(tmp.st, opp_tm, f_opp);
+      fast_policy_eval_smem(s_pol, f_own, a_own);
+      fast_policy_eval_smem(s_pol, f_opp, a_opp);
+      decode_continuous_actions_dev(tmp.st, tm, a_own, combined);
+      decode_continuous_actions_dev(tmp.st, opp_tm, a_opp, combined);
+    }
+    resolve_turn_dev(tmp.st, combined, &tmp.rng);
+    d_reached = step + 1;
+
+    float hp_own_1 = 0.0f, hp_opp_1 = 0.0f;
+    for (int s = 1; s <= 6; ++s) if (tmp.st.ships[s].alive) {
+      if (tmp.st.ships[s].team == tm) hp_own_1 += tmp.st.ships[s].hp;
+      else hp_opp_1 += tmp.st.ships[s].hp;
+    }
+
+    float r = ((hp_opp_0 - hp_opp_1) - (hp_own_0 - hp_own_1)) * (1.0f / 9600.0f);
+    done = (tmp.st.outcome != 0) || (tmp.st.round > 35);
+    if (done) {
+      if ((tm == 1 && tmp.st.outcome == 1) || (tm == 2 && tmp.st.outcome == 2)) r += 1.0f;
+      else if ((tm == 1 && tmp.st.outcome == 2) || (tm == 2 && tmp.st.outcome == 1)) r -= 1.0f;
+      else if (tmp.st.outcome == 0) r += clampf((hp_own_1 - hp_opp_1) * (1.0f / 2400.0f), -0.45f, 0.45f);
+    }
+    ret += disc * r;
+    disc *= gamma;
+    if (done) break;
+  }
+
+  extract_features_80_dev(tmp.st, tm, feat_own_out + flat_idx * 80);
+  extract_features_80_dev(tmp.st, opp_tm, feat_opp_out + flat_idx * 80);
+  ret_out[flat_idx] = clampf(ret, -1.5f, 1.5f);
+  done_out[flat_idx] = done ? 1 : 0;
+  depth_out[flat_idx] = d_reached;
+}
+
+__global__ void k_vec_step_continuous(
+    EnvSlot* envs, int N, const float* own_act_in, const float* opp_act_in, uint32_t next_seed_base,
+    float* feat_out, float* rew_out, int32_t* done_out, int32_t* win_out) {
+  int i = blockIdx.x * blockDim.x + threadIdx.x;
+  if (i >= N) return;
+  EnvSlot slot = envs[i];
+  const int tm = slot.team;
+  const int opp_tm = (tm == 1) ? 2 : 1;
+
+  float hp_own_0 = 0.0f, hp_opp_0 = 0.0f;
+  for (int s = 1; s <= 6; ++s) if (slot.st.ships[s].alive) {
+    if (slot.st.ships[s].team == tm) hp_own_0 += slot.st.ships[s].hp;
+    else hp_opp_0 += slot.st.ships[s].hp;
+  }
+
+  Move combined[7];
+  for (int s = 0; s <= 6; ++s) combined[s].present = 0;
+  decode_continuous_actions_dev(slot.st, tm, own_act_in + i * FAST_POL_OUT, combined);
+  decode_continuous_actions_dev(slot.st, opp_tm, opp_act_in + i * FAST_POL_OUT, combined);
+  resolve_turn_dev(slot.st, combined, &slot.rng);
+
+  float hp_own_1 = 0.0f, hp_opp_1 = 0.0f;
+  for (int s = 1; s <= 6; ++s) if (slot.st.ships[s].alive) {
+    if (slot.st.ships[s].team == tm) hp_own_1 += slot.st.ships[s].hp;
+    else hp_opp_1 += slot.st.ships[s].hp;
+  }
+
+  float reward = ((hp_opp_0 - hp_opp_1) - (hp_own_0 - hp_own_1)) * (1.0f / 9600.0f);
+  const bool done = (slot.st.outcome != 0) || (slot.st.round > 35);
+  int win = 0;
+  if (done) {
+    if ((tm == 1 && slot.st.outcome == 1) || (tm == 2 && slot.st.outcome == 2)) { reward += 1.0f; win = 1; }
+    else if ((tm == 1 && slot.st.outcome == 2) || (tm == 2 && slot.st.outcome == 1)) { reward -= 1.0f; win = -1; }
+    else if (slot.st.outcome == 0) reward += clampf((hp_own_1 - hp_opp_1) * (1.0f / 2400.0f), -0.45f, 0.45f);
+    reset_env_slot_dev(slot, next_seed_base + (uint32_t)i * 31u, 3, (tm == 1) ? 2 : 1);
+  }
+  envs[i] = slot;
+  extract_features_80_dev(slot.st, slot.team, feat_out + i * 80);
+  rew_out[i] = reward;
+  done_out[i] = done ? 1 : 0;
+  win_out[i] = win;
+}
+
 struct CudaVecPool {
   int num_envs;
   EnvSlot* d_envs;
@@ -1096,6 +1407,53 @@ static std::vector<torch::Tensor> cuda_vec_eval_pairs_h2(
   return {obs_own2, obs_opp2, rew2, done2};
 }
 
+static std::vector<torch::Tensor> cuda_vec_rollout_continuous(
+    int64_t handle, torch::Tensor own_t1, torch::Tensor opp_t1,
+    torch::Tensor policy_w, int horizon, double gamma) {
+  auto* pool = reinterpret_cast<thorcuda::CudaVecPool*>(handle);
+  const int N = pool->num_envs;
+  const int P = (int)own_t1.size(1);
+  auto o1 = own_t1.to(torch::kCUDA, torch::kFloat32).contiguous();
+  auto e1 = opp_t1.to(torch::kCUDA, torch::kFloat32).contiguous();
+  auto pw = policy_w.to(torch::kCUDA, torch::kFloat32).contiguous();
+  TORCH_CHECK(pw.numel() == thorcuda::FAST_POL_PARAMS, "policy_w must have 6159 float32 params");
+  auto fopts = torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
+  auto iopts = torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA);
+  auto feat_own = torch::empty({N, P, 80}, fopts);
+  auto feat_opp = torch::empty({N, P, 80}, fopts);
+  auto ret      = torch::empty({N, P}, fopts);
+  auto done     = torch::empty({N, P}, iopts);
+  auto depth    = torch::empty({N, P}, iopts);
+  const int total = N * P;
+  const int threads = 128;
+  const int blocks = (total + threads - 1) / threads;
+  thorcuda::k_rollout_horizon_continuous<<<blocks, threads>>>(
+      pool->d_envs, N, P, horizon, (float)gamma,
+      o1.data_ptr<float>(), e1.data_ptr<float>(), pw.data_ptr<float>(),
+      feat_own.data_ptr<float>(), feat_opp.data_ptr<float>(),
+      ret.data_ptr<float>(), done.data_ptr<int32_t>(), depth.data_ptr<int32_t>());
+  return {feat_own, feat_opp, ret, done, depth};
+}
+
+static std::vector<torch::Tensor> cuda_vec_step_continuous(
+    int64_t handle, torch::Tensor own_act, torch::Tensor opp_act, int64_t next_seed_base) {
+  auto* pool = reinterpret_cast<thorcuda::CudaVecPool*>(handle);
+  auto own = own_act.to(torch::kCUDA, torch::kFloat32).contiguous();
+  auto opp = opp_act.to(torch::kCUDA, torch::kFloat32).contiguous();
+  auto fopts = torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
+  auto iopts = torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA);
+  auto feat = torch::empty({pool->num_envs, 80}, fopts);
+  auto rew  = torch::empty({pool->num_envs}, fopts);
+  auto done = torch::empty({pool->num_envs}, iopts);
+  auto win  = torch::empty({pool->num_envs}, iopts);
+  const int threads = 128;
+  const int blocks = (pool->num_envs + threads - 1) / threads;
+  thorcuda::k_vec_step_continuous<<<blocks, threads>>>(
+      pool->d_envs, pool->num_envs, own.data_ptr<float>(), opp.data_ptr<float>(), (uint32_t)next_seed_base,
+      feat.data_ptr<float>(), rew.data_ptr<float>(), done.data_ptr<int32_t>(), win.data_ptr<int32_t>());
+  return {feat, rew, done, win};
+}
+
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("cuda_vec_create", &cuda_vec_create, "Create GPU-resident Thorvarium env pool");
   m.def("cuda_vec_destroy", &cuda_vec_destroy, "Destroy GPU-resident Thorvarium env pool");
@@ -1105,4 +1463,6 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("cuda_vec_step_selfplay", &cuda_vec_step_selfplay, "Step GPU env pool selfplay");
   m.def("cuda_vec_eval_pairs", &cuda_vec_eval_pairs, "Eval KxM action pairs on GPU");
   m.def("cuda_vec_eval_pairs_h2", &cuda_vec_eval_pairs_h2, "Eval 2-ply H=2 pairs on GPU");
+  m.def("cuda_vec_rollout_continuous", &cuda_vec_rollout_continuous, "Fused multi-turn H=1..8 continuous rollout with SMEM FastRolloutPolicy");
+  m.def("cuda_vec_step_continuous", &cuda_vec_step_continuous, "Step GPU env pool with continuous actions");
 }

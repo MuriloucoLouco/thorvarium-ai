@@ -21,6 +21,8 @@ static constexpr int32_t SH_FLAG_NASH_COUNTER  = 1 << 4; // Stage-1 exact CFR+ N
 static constexpr int32_t SH_FLAG_FAST_H3       = 1 << 5; // Selective H=3 at >= 400ms on top active Nash pairs
 static constexpr int32_t SH_FLAG_NNUE_4X4      = 1 << 6; // NNUE-screened 4x4 Turn-2 Mini-Nash + selective H=3
 static constexpr int32_t SH_FLAG_WIDE_500      = 1 << 7; // Wider opp_pool (16) for 5.3x faster 500ms Stage-1 engine
+static constexpr int32_t SH_FLAG_DEEP_H4       = 1 << 8; // Fast 4-turn continuous tactical physics+NNUE rollouts (Stage 2C)
+static constexpr int32_t SH_FLAG_CONT_H2_NASH  = 1 << 9; // Continuous 4x4 Turn-2 Mini-Nash + H=4 continuation (0 discrete bins!)
 
 struct SuperHybridResult {
   std::vector<TeamPlan> plans;
@@ -67,6 +69,8 @@ inline SuperHybridResult run_super_hybrid_search(
   const bool use_fast_h3 = (flags & SH_FLAG_FAST_H3) != 0;
   const bool use_nnue_4x4 = (flags & SH_FLAG_NNUE_4X4) != 0;
   const bool use_wide_500 = (flags & SH_FLAG_WIDE_500) != 0;
+  const bool use_deep_h4 = (flags & SH_FLAG_DEEP_H4) != 0;
+  const bool use_cont_h2_nash = (flags & SH_FLAG_CONT_H2_NASH) != 0;
 
   Rng rng(static_cast<uint32_t>(seed));
   const auto t0 = std::chrono::steady_clock::now();
@@ -400,6 +404,180 @@ inline SuperHybridResult run_super_hybrid_search(
     const double s1 = (1.0 - v1_blend) * v1_tac + v1_blend * v1_as;
     score1_cache[idx] = s1;
     mat_buf[idx] = s1;
+  }
+
+  // Stage 2C (Experiment E2 & E3): Fast Continuous Multi-Turn Physics+NNUE Rollouts (H=4) or Continuous 4x4 Turn-2 Mini-Nash
+  if ((use_deep_h4 || use_cont_h2_nash) && elapsed_ms() < budget_ms * 0.94) {
+    auto make_cont_rollout_plan = [&](const State& st, int tm, int rep, Rng& lrng) {
+      TeamPlan tp{};
+      const int base_id = (tm == 1) ? 1 : 4;
+      const int opp_base = (tm == 1) ? 4 : 1;
+      const double strafe_dir = (rep == 0) ? 1.15 : ((rep == 1) ? -1.15 : 0.45);
+      const double lead = (rep == 2) ? 0.35 : 0.18;
+      for (int k = 0; k < 3; ++k) {
+        const int sid = base_id + k;
+        const Ship& s = st.ships[sid];
+        tp.m[k].ship_id = sid;
+        if (!s.alive) { tp.m[k].present = false; continue; }
+        tp.m[k].present = true;
+        if (s.disabled) {
+          tp.m[k] = {sid, s.x, s.y, s.rotation, W_NONE, s.x, s.y, true};
+          continue;
+        }
+        int tgt = -1; double best_sc = 1e18;
+        for (int e = 0; e < 3; ++e) {
+          const Ship& es = st.ships[opp_base + e];
+          if (!es.alive) continue;
+          const double dx_e = (es.cloaked ? es.prev_x : es.x) - s.x;
+          const double dy_e = (es.cloaked ? es.prev_y : es.y) - s.y;
+          const double sc = es.hp + std::sqrt(dx_e * dx_e + dy_e * dy_e) * 0.55;
+          if (sc < best_sc) { best_sc = sc; tgt = opp_base + e; }
+        }
+        if (tgt < 0) {
+          tp.m[k] = {sid, s.x, s.y, s.rotation, W_NONE, s.x, s.y, true};
+          continue;
+        }
+        const Ship& es = st.ships[tgt];
+        const double ex = es.cloaked ? es.prev_x : es.x;
+        const double ey = es.cloaked ? es.prev_y : es.y;
+        const double d = std::sqrt((ex - s.x) * (ex - s.x) + (ey - s.y) * (ey - s.y));
+        const double ang = std::atan2(ey - s.y, ex - s.x);
+        const bool has_emp = (s.arma1 == W_EMP || s.arma2 == W_EMP);
+        const bool has_laser = (s.arma1 == W_LASER || s.arma2 == W_LASER);
+        const bool has_torp = (s.arma1 == W_TORPEDO || s.arma2 == W_TORPEDO);
+        const bool has_gran = (s.arma1 == W_GRENADE || s.arma2 == W_GRENADE);
+
+        if (has_emp && !es.disabled && d <= s.speed + 55.0) {
+          const double step = std::min(s.speed, std::max(0.0, d - 28.0));
+          tp.m[k].x = s.x + std::cos(ang) * step;
+          tp.m[k].y = s.y + std::sin(ang) * step;
+          tp.m[k].tx = ex;
+          tp.m[k].ty = ey;
+          tp.m[k].arma = W_EMP;
+        } else {
+          const double sign_k = ((k % 2 == 0) ? 1.0 : -1.0);
+          const double jitter = (lrng.next() - 0.5) * 0.25;
+          const double strafe = ang + strafe_dir * sign_k + jitter;
+          const double step = s.speed * 0.82;
+          tp.m[k].x = s.x + std::cos(strafe) * step;
+          tp.m[k].y = s.y + std::sin(strafe) * step;
+          tp.m[k].tx = ex + (ex - es.prev_x) * lead;
+          tp.m[k].ty = ey + (ey - es.prev_y) * lead;
+          if (st.cenario == 1 && has_gran) tp.m[k].arma = W_GRENADE;
+          else if (has_laser) tp.m[k].arma = W_LASER;
+          else if (has_torp && d < 390.0 && st.cenario != 1) tp.m[k].arma = W_TORPEDO;
+          else if (has_gran) tp.m[k].arma = W_GRENADE;
+          else if (has_torp && d < 390.0) tp.m[k].arma = W_TORPEDO;
+          else tp.m[k].arma = s.arma1;
+        }
+      }
+      sanitize_plan_fn(st, tm, tp);
+      return tp;
+    };
+
+    if (use_cont_h2_nash) {
+      #pragma omp parallel for schedule(dynamic) reduction(+:evals) if(threads > 1) num_threads(threads)
+      for (int idx = 0; idx < total_cells; ++idx) {
+        if (sim1_terminal[idx] || elapsed_ms() > budget_ms * 0.96) continue;
+        Rng lrng(static_cast<uint32_t>(seed * 257 + idx * 41 + 19));
+        const State& sim1 = sim1_cache[idx];
+        constexpr int R = 4;
+        TeamPlan my_t2[R], opp_t2[R];
+        my_t2[0]  = make_cont_rollout_plan(sim1, team, 0, lrng);
+        my_t2[1]  = make_cont_rollout_plan(sim1, team, 1, lrng);
+        my_t2[2]  = make_cont_rollout_plan(sim1, team, 2, lrng);
+        my_t2[3]  = mutate_plan_fn(sim1, team, my_t2[0], 45.0, 28.0, lrng);
+        opp_t2[0] = make_cont_rollout_plan(sim1, enemy_team, 0, lrng);
+        opp_t2[1] = make_cont_rollout_plan(sim1, enemy_team, 1, lrng);
+        opp_t2[2] = make_cont_rollout_plan(sim1, enemy_team, 2, lrng);
+        opp_t2[3] = mutate_plan_fn(sim1, enemy_team, opp_t2[0], 45.0, 28.0, lrng);
+
+        double sub[4][4];
+        State sim2_arr[4][4];
+        uint8_t nonterm[4][4] = {};
+        Move combined[7];
+        for (int a = 0; a < R; ++a) {
+          for (int b = 0; b < R; ++b) {
+            State sim2 = sim1;
+            if (team == 1) combine_moves_fn(my_t2[a], opp_t2[b], combined);
+            else combine_moves_fn(opp_t2[b], my_t2[a], combined);
+            resolve_turn_fn(sim2, combined);
+            evals += 1;
+            if (sim2.outcome != 0) {
+              sub[a][b] = (sim2.outcome == 3) ? 0.0 : ((sim2.outcome == team) ? 10000.0 : -10000.0);
+            } else {
+              sub[a][b] = eval_tac_fn(sim2);
+              sim2_arr[a][b] = sim2;
+              nonterm[a][b] = 1;
+            }
+          }
+        }
+        double rp[4] = {}, cp[4] = {};
+        const double v_h2 = solve_mini_nash(sub, R, rp, cp);
+        // Continue 2 more continuous turns (H=4) from the most probable Nash Turn-2 cell
+        int best_a = 0, best_b = 0; double best_p = -1.0;
+        for (int a = 0; a < R; ++a) for (int b = 0; b < R; ++b) {
+          if (nonterm[a][b] && rp[a] * cp[b] > best_p) { best_p = rp[a] * cp[b]; best_a = a; best_b = b; }
+        }
+        double v_deep = v_h2;
+        if (best_p > 0.0) {
+          State sim = sim2_arr[best_a][best_b];
+          double disc = 0.96;
+          bool term = false;
+          for (int t = 0; t < 2; ++t) {
+            TeamPlan pm = make_cont_rollout_plan(sim, team, t, lrng);
+            TeamPlan po = make_cont_rollout_plan(sim, enemy_team, (t + 1) % 3, lrng);
+            if (team == 1) combine_moves_fn(pm, po, combined);
+            else combine_moves_fn(po, pm, combined);
+            resolve_turn_fn(sim, combined);
+            evals += 1;
+            if (sim.outcome != 0) {
+              v_deep = 0.65 * v_h2 + 0.35 * disc * ((sim.outcome == 3) ? 0.0 : ((sim.outcome == team) ? 10000.0 : -10000.0));
+              term = true;
+              break;
+            }
+            disc *= 0.96;
+          }
+          if (!term) v_deep = 0.65 * v_h2 + 0.35 * disc * eval_tac_fn(sim);
+        }
+        mat_buf[idx] = 0.78 * score1_cache[idx] + 0.22 * v_deep;
+      }
+    } else {
+    #pragma omp parallel for schedule(dynamic) reduction(+:evals) if(threads > 1) num_threads(threads)
+    for (int idx = 0; idx < total_cells; ++idx) {
+      if (sim1_terminal[idx] || elapsed_ms() > budget_ms * 0.96) continue;
+      Rng lrng(static_cast<uint32_t>(seed * 197 + idx * 31 + 13));
+      double sum_h4 = 0.0;
+      constexpr int REPS = 3;
+      constexpr int EXTRA_TURNS = 3; // Turn 1 + 3 extra = H=4 depth!
+      for (int rep = 0; rep < REPS; ++rep) {
+        State sim = sim1_cache[idx];
+        double disc = 0.96;
+        double val = 0.0;
+        bool term = false;
+        Move combined[7];
+        for (int t = 0; t < EXTRA_TURNS; ++t) {
+          TeamPlan p_my = make_cont_rollout_plan(sim, team, rep, lrng);
+          TeamPlan p_op = make_cont_rollout_plan(sim, enemy_team, (rep + 1) % REPS, lrng);
+          if (team == 1) combine_moves_fn(p_my, p_op, combined);
+          else combine_moves_fn(p_op, p_my, combined);
+          resolve_turn_fn(sim, combined);
+          evals += 1;
+          if (sim.outcome != 0) {
+            const double tv = (sim.outcome == 3) ? 0.0 : ((sim.outcome == team) ? 10000.0 : -10000.0);
+            val = disc * tv;
+            term = true;
+            break;
+          }
+          disc *= 0.96;
+        }
+        if (!term) val = disc * eval_tac_fn(sim);
+        sum_h4 += val;
+      }
+      const double mean_h4 = sum_h4 / REPS;
+      mat_buf[idx] = 0.78 * score1_cache[idx] + 0.22 * mean_h4;
+    }
+    }
   }
 
   // Stage 2B: Nash-Support Row & Active-Column Pruning + Selective H=2/H=3/H=4
