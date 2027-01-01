@@ -1,13 +1,15 @@
 # Scripts Directory
 
-Active CLI tools:
+Command-line utilities for benchmarking, numerical verification, dataset generation, and training telemetry analysis.
 
-- `bench.js` — Unified benchmark and diagnostic suite (`--mode ab | ladder | puzzles | arsenal | autopsy`).
-- `verify_parity.py` — PyTorch vs C++17 AVX2 numerical parity verifier (`< 1e-4`) for `ThorNet` v7 and v8 checkpoints.
-- `collect_v8_expert.js` — Collects search-backed transition datasets on CPU for behavioral cloning warm-start.
-- `analyze_v8_run.py` — Post-hoc analysis of GPU training telemetry (`metrics.csv`, `eval_probe_samples.npz`).
-- `bench_engine.js` — Raw simulation throughput micro-benchmark (JS vs C++17).
+## Active Scripts
 
-Historical one-off evaluation and diagnostic scripts are preserved intact under `scripts/experiments/`.
+- `bench.js` — Unified benchmark and diagnostic CLI supporting five modes: `--mode ab | ladder | puzzles | arsenal | autopsy`. See [docs/evaluation.md](../docs/evaluation.md).
+- `verify_parity.py` — Checks numerical agreement (`< 1e-4` max absolute error) between PyTorch models and their C++17 native runtime equivalents. Run via `npm run verify:parity`.
+- `bench_engine.js` — Raw simulation throughput micro-benchmark (JavaScript vs C++17). Run via `npm run bench:engine`.
+- `collect_v8_expert.js` — Generates binary expert transition datasets on CPU for supervised warm-start training.
+- `analyze_v8_run.py` — Reads training telemetry (`metrics.csv` and validation probe files) and reports loss/calibration diagnostics.
 
-For evaluation methodology and benchmark results, see [docs/04_TRAINING_AND_EVALUATION.md](../docs/04_TRAINING_AND_EVALUATION.md).
+## `scripts/experiments/`
+
+Preserves historical one-off benchmark, tuning, and diagnostic scripts from earlier iterations without deleting them. They are not required for standard workflows.
