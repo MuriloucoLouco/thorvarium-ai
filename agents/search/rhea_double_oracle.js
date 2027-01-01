@@ -14,7 +14,7 @@ const { create_evolved_nash_agent, pick_evolved_loadout } = require('./evolved_n
 const { CompactMLP } = require('../hybrid/nn_core.js');
 const { load_policy_net, generate_policy_seeds } = require('../rl/policy_agent.js');
 
-const DEFAULT_NNUE_V2_MODEL_PATH = path.join(__dirname, '..', '..', 'models', 'nnue_v2.json');
+const DEFAULT_NNUE_V2_MODEL_PATH = path.join(__dirname, '..', '..', 'models', 'legacy', 'nnue_v2.json');
 
 /**
  * Motor Campeão: Double Oracle RHEA-Nash acelerado em C++17 (N-API).

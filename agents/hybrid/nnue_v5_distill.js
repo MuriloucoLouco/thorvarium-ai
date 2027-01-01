@@ -11,7 +11,7 @@ const { pick_evolved_loadout } = require('../search/evolved_nash.js');
 const { FEATURE_DIM_V3, extract_state_features_v3, CompactMLP } = require('./nn_core.js');
 const { DEFAULT_LOADOUTS_MODEL_PATH } = require('../evolution/loadout_coevo.js');
 
-const DEFAULT_NNUE_V5_MODEL_PATH = path.join(__dirname, '..', '..', 'models', 'nnue_v5.json');
+const DEFAULT_NNUE_V5_MODEL_PATH = path.join(__dirname, '..', '..', 'models', 'legacy', 'nnue_v5.json');
 const DEFAULT_NNUE_V5_ARCH = [FEATURE_DIM_V3, 128, 64, 1];
 
 const DIVERSE_LOADOUTS = [

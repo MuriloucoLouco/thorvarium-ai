@@ -11,9 +11,9 @@ const {
 } = require('./policy_features.js');
 const { pick_evolved_loadout } = require('../search/evolved_nash.js');
 
-const DEFAULT_POLICY_V3_PATH = path.join(__dirname, '..', '..', 'models', 'policy_v3.json');
-const DEFAULT_POLICY_V2_PATH = path.join(__dirname, '..', '..', 'models', 'policy_v2.json');
-const DEFAULT_POLICY_V1_PATH = path.join(__dirname, '..', '..', 'models', 'policy_v1.json');
+const DEFAULT_POLICY_V3_PATH = path.join(__dirname, '..', '..', 'models', 'legacy', 'policy_v3.json');
+const DEFAULT_POLICY_V2_PATH = path.join(__dirname, '..', '..', 'models', 'legacy', 'policy_v2.json');
+const DEFAULT_POLICY_V1_PATH = path.join(__dirname, '..', '..', 'models', 'legacy', 'policy_v1.json');
 const DEFAULT_POLICY_MODEL_PATH = fs.existsSync(DEFAULT_POLICY_V3_PATH)
   ? DEFAULT_POLICY_V3_PATH
   : fs.existsSync(DEFAULT_POLICY_V2_PATH)

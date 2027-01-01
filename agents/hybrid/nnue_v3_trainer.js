@@ -8,7 +8,7 @@ const { mulberry32 } = require('../../engine/js/index.js');
 const { FEATURE_DIM_V3, CompactMLP } = require('./nn_core.js');
 const { DEFAULT_WEIGHTS } = require('../search/tactical_eval.js');
 
-const DEFAULT_NNUE_V3_MODEL_PATH = path.join(__dirname, '..', '..', 'models', 'nnue_v3.json');
+const DEFAULT_NNUE_V3_MODEL_PATH = path.join(__dirname, '..', '..', 'models', 'legacy', 'nnue_v3.json');
 const DEFAULT_NNUE_V3_ARCH = [FEATURE_DIM_V3, 96, 48, 1];
 
 async function collect_generation_data({

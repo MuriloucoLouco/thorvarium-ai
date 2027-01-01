@@ -23,8 +23,8 @@ const { pick_evolved_loadout } = require('../search/evolved_nash.js');
 const { CompactMLP } = require('../hybrid/nn_core.js');
 const { load_alphastar_net, decode_alphastar_plan, DEFAULT_ALPHASTAR_JSON_PATH } = require('./alphastar_net.js');
 
-const DEFAULT_V6_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'alphazero_v6.json');
-const DEFAULT_V6_FAST_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'alphazero_v6_fast.json');
+const DEFAULT_V6_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'legacy', 'alphazero_v6.json');
+const DEFAULT_V6_FAST_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'legacy', 'alphazero_v6_fast.json');
 
 const V6_DEFAULT_LOADOUTS = Object.freeze([
   [

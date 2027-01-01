@@ -15,7 +15,7 @@ const {
 } = require('../search/tactical_eval.js');
 const { pick_evolved_loadout } = require('../search/rhea_nash.js');
 
-const DEFAULT_NEURO_ES_MODEL_PATH = path.join(__dirname, '..', '..', 'models', 'neuro_es.json');
+const DEFAULT_NEURO_ES_MODEL_PATH = path.join(__dirname, '..', '..', 'models', 'legacy', 'neuro_es.json');
 const DEFAULT_ARCH = [FEATURE_DIM, 32, 16, 1];
 
 /**

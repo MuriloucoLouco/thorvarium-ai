@@ -24,7 +24,7 @@ const { DEFAULT_NNUE_V6_MODEL_PATH } = require('./nnue_v6_distill.js');
 const ROOT_DIR = path.join(__dirname, '..', '..');
 const DEFAULT_NNUE_V7_MODEL_PATH = path.join(ROOT_DIR, 'models', 'nnue_v7.json');
 const DEFAULT_NNUE_V7_ARCH = [FEATURE_DIM_V3, 128, 64, 1];
-const V5_PATH = path.join(ROOT_DIR, 'models', 'alphastar_v5.json');
+const V5_PATH = path.join(ROOT_DIR, 'models', 'legacy', 'alphastar_v5.json');
 
 const DIVERSE_LOADOUTS = [
   {

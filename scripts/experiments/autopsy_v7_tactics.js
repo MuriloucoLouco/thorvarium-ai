@@ -13,8 +13,8 @@
  *   4. Causa de morte (burst 1-turno, 2v1/3v1, parede, splash)
  */
 
-const { BattleEngine, mulberry32, generate_scenario, WEAPONS, ARENA } = require('../engine/js/index.js');
-const { create_agent } = require('../agents/registry.js');
+const { BattleEngine, mulberry32, generate_scenario, WEAPONS, ARENA } = require('../../engine/js/index.js');
+const { create_agent } = require('../../agents/registry.js');
 
 function dist(a, b) {
   return Math.hypot(a.x - b.x, a.y - b.y);

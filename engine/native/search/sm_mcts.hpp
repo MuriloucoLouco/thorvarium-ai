@@ -7,7 +7,7 @@
 #include <unordered_map>
 #include <vector>
 
-#include "alphastar_cpp.hpp"
+#include "../nn/alphastar_cpp.hpp"
 
 namespace thor {
 

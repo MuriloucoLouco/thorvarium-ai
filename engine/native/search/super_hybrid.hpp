@@ -7,7 +7,7 @@
 #include <cstring>
 #include <vector>
 
-#include "alphastar_cpp.hpp"
+#include "../nn/alphastar_cpp.hpp"
 #include "sm_mcts.hpp"
 
 namespace thor {

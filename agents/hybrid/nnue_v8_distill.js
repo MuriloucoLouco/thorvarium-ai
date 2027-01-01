@@ -25,9 +25,9 @@ const { DEFAULT_LOADOUTS_MODEL_PATH } = require('../evolution/loadout_coevo.js')
 const { DEFAULT_NNUE_V7_MODEL_PATH } = require('./nnue_v7_distill.js');
 
 const ROOT_DIR = path.join(__dirname, '..', '..');
-const DEFAULT_NNUE_V8_MODEL_PATH = path.join(ROOT_DIR, 'models', 'nnue_v8.json');
-const V5_PATH = path.join(ROOT_DIR, 'models', 'alphastar_v5.json');
-const V6_PATH = path.join(ROOT_DIR, 'models', 'alphazero_v6.json');
+const DEFAULT_NNUE_V8_MODEL_PATH = path.join(ROOT_DIR, 'models', 'legacy', 'nnue_v8.json');
+const V5_PATH = path.join(ROOT_DIR, 'models', 'legacy', 'alphastar_v5.json');
+const V6_PATH = path.join(ROOT_DIR, 'models', 'legacy', 'alphazero_v6.json');
 
 const DIVERSE_LOADOUTS = [
   {

@@ -28,9 +28,10 @@ const {
 const {
   DEFAULT_V7_JSON_PATH,
   DEFAULT_V7_BC_JSON_PATH,
+  DEFAULT_V8_JSON_PATH,
   create_v7_pure_agent,
   create_v7_h2_agent,
-} = require('./rl/thornet_v7_agent.js');
+} = require('./rl/thornet_agent.js');
 const { DEFAULT_ALPHASTAR_JSON_PATH } = require('./rl/alphastar_net.js');
 const { DEFAULT_LOADOUTS_MODEL_PATH } = require('./evolution/loadout_coevo.js');
 const { DEFAULT_WEIGHTS } = require('./search/tactical_eval.js');
@@ -391,7 +392,7 @@ function create_agent(id, options = {}) {
         : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
           ? DEFAULT_NNUE_V6_MODEL_PATH
           : DEFAULT_NNUE_V3_MODEL_PATH;
-      const v3_path = path.join(__dirname, '..', 'models', 'alphastar_v3.json');
+      const v3_path = path.join(__dirname, '..', 'models', 'legacy', 'alphastar_v3.json');
       const has_v3 = fs.existsSync(v3_path);
       return create_super_hybrid_agent({
         name: 'super-hybrid-v6',
@@ -512,6 +513,38 @@ function create_agent(id, options = {}) {
         ...options,
       });
     }
+    case 'thornet-v8-pure': {
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      return create_v7_pure_agent({
+        name: 'thornet-v8-pure',
+        model_path: options.model_path || DEFAULT_V8_JSON_PATH,
+        evolved_loadouts,
+        ...options,
+      });
+    }
+    case 'thornet-v8-h2': {
+      const weights = options.weights || load_evolved_weights(options.weights_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      const default_nn = fs.existsSync(DEFAULT_NNUE_V7_MODEL_PATH)
+        ? DEFAULT_NNUE_V7_MODEL_PATH
+        : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
+          ? DEFAULT_NNUE_V6_MODEL_PATH
+          : DEFAULT_NNUE_V3_MODEL_PATH;
+      let nnue_payload = options.nnue_payload || null;
+      if (!nnue_payload && fs.existsSync(options.nnue_model_path || default_nn)) {
+        nnue_payload = JSON.parse(fs.readFileSync(options.nnue_model_path || default_nn, 'utf8'));
+      }
+      return create_v7_h2_agent({
+        name: 'thornet-v8-h2',
+        model_path: options.model_path || DEFAULT_V8_JSON_PATH,
+        nnue_payload,
+        weights,
+        evolved_loadouts,
+        ...options,
+      });
+    }
     default:
       throw new Error(`Agente desconhecido: "${id}"`);
   }
@@ -561,6 +594,9 @@ function list_available_agents() {
   }
   if (fs.existsSync(process.env.THORVARIUM_V7_MODEL || DEFAULT_V7_JSON_PATH)) {
     base.push('thornet-v7-pure', 'thornet-v7-h2');
+  }
+  if (fs.existsSync(process.env.THORVARIUM_V8_MODEL || DEFAULT_V8_JSON_PATH)) {
+    base.push('thornet-v8-pure', 'thornet-v8-h2');
   }
   if (fs.existsSync(DEFAULT_V7_BC_JSON_PATH)) {
     base.push('thornet-v7-bc-pure');

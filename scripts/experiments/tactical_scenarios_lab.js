@@ -9,8 +9,8 @@
  * para diagnosticar onde v5-pure, v7-pure, v5-100ms e v7-100ms acertam ou falham.
  */
 
-const { BattleEngine, WEAPONS, ARENA, generate_scenario, mulberry32 } = require('../engine/js/index.js');
-const { create_agent } = require('../agents/registry.js');
+const { BattleEngine, WEAPONS, ARENA, generate_scenario, mulberry32 } = require('../../engine/js/index.js');
+const { create_agent } = require('../../agents/registry.js');
 
 function make_custom_engine({ cenario = 0, seed = 1, t1_ships, t2_ships, asteroids = null, black_hole = null }) {
   const rng = mulberry32(seed);
