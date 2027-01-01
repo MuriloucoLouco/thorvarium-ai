@@ -91,7 +91,17 @@ results/            # Saved tournament ladders and ablation outputs
 docs/               # Platform specs (game, architecture, evaluation) + research/ + archive/
 ```
 
-Large training datasets and telemetry archives are hosted on GitHub Releases ([`v8.1-datasets`](https://github.com/MuriloucoLouco/thorvarium-ai/releases/tag/v8.1-datasets)).
+Large training datasets and telemetry archives are not tracked by git (see `.gitignore`); they are hosted on GitHub Releases:
+
+- [`v8.1-datasets`](https://github.com/MuriloucoLouco/thorvarium-ai/releases/tag/v8.1-datasets) — expert datasets and warm-start buffers. Download into `gpu_pack/` (`v8_expert_dataset.bin`, `v7_warmstart_e1.bin`, `expert_search_buffer.npz`).
+- [`v9-telemetry`](https://github.com/MuriloucoLouco/thorvarium-ai/releases/tag/v9-telemetry) — training metrics and snapshots of the 2h v9 run. Restore with `tar -xzf v9_telemetry.tar.gz -C results/`.
+
+```bash
+gh release download v8.1-datasets --dir gpu_pack
+gh release download v9-telemetry --dir /tmp && tar -xzf /tmp/v9_telemetry.tar.gz -C results/
+```
+
+After cloning, run `npm install && npm run build:native` (the `.node` binary is not committed). Python dependencies for training and parity checks go in `.venv` (PyTorch required).
 
 ## License
 
