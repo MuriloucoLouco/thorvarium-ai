@@ -26,13 +26,13 @@ image = (
 )
 
 
-@app.function(gpu="L40S", image=image, volumes={"/vol": vol}, timeout=4500)
+@app.function(gpu="L40S", image=image, volumes={"/vol": vol}, timeout=9000)
 def run_train(
     bc_bytes: bytes | None = None,
     version: int = 9,
     preset: str = "medium",
-    minutes: float = 30.0,
-    num_envs: int = 256,
+    minutes: float = 120.0,
+    num_envs: int = 512,
     k_cands: int = 8,
     m_cands: int = 8,
     h2_top: int = 8,
@@ -41,6 +41,9 @@ def run_train(
     seed: int = 42,
 ):
     out_dir = f"/vol/v{version}_{preset}"
+    if not resume and os.path.isdir(out_dir):
+        import shutil
+        shutil.rmtree(out_dir, ignore_errors=True)
     os.makedirs(out_dir, exist_ok=True)
     bc_remote = os.path.join(out_dir, "warmstart.bin")
     if bc_bytes:
@@ -84,9 +87,9 @@ def run_train(
 
 
 @app.local_entrypoint()
-def main(version: int = 9, preset: str = "medium", minutes: float = 30.0, num_envs: int = 256, k_cands: int = 8, m_cands: int = 8, h2_top: int = 8, bc_epochs: int = 12, resume: bool = True, seed: int = 42):
-    if minutes > 65.0:
-        raise ValueError(f"minutes={minutes} exceeds 65 min safety cap")
+def main(version: int = 9, preset: str = "medium", minutes: float = 120.0, num_envs: int = 512, k_cands: int = 8, m_cands: int = 8, h2_top: int = 8, bc_epochs: int = 12, resume: bool = True, seed: int = 42):
+    if minutes > 130.0:
+        raise ValueError(f"minutes={minutes} exceeds 130 min safety cap")
     bc_bytes = open(WARMSTART_LOCAL, "rb").read() if os.path.exists(WARMSTART_LOCAL) else None
     artifacts = run_train.remote(
         bc_bytes=bc_bytes, version=version, preset=preset, minutes=minutes,

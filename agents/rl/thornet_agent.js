@@ -22,6 +22,7 @@ const { CompactMLP } = require('../hybrid/nn_core.js');
 const DEFAULT_V7_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'thornet_v7.json');
 const DEFAULT_V7_BC_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'legacy', 'thornet_v7_bc.json');
 const DEFAULT_V8_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'thornet_v8_fast.json');
+const DEFAULT_V9_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'thornet_v9_medium.json');
 
 const THORNET_DEFAULT_LOADOUTS = Object.freeze([
   [
@@ -194,6 +195,7 @@ module.exports = {
   DEFAULT_V7_JSON_PATH,
   DEFAULT_V7_BC_JSON_PATH,
   DEFAULT_V8_JSON_PATH,
+  DEFAULT_V9_JSON_PATH,
   load_thornet,
   load_v7_net: load_thornet,
   create_thornet_pure_agent,

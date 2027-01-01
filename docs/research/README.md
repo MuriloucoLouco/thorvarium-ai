@@ -16,6 +16,7 @@ From the 924-game connected ladder (`results/bench_v7_ladder.md`, anchored at `l
 
 | Agent | Paradigm | Time Budget | Elo (BT-MLE) |
 | :--- | :--- | ---: | ---: |
+| `thornet-v9-h2` (`flags=25`) | `ThorNet-v9` (`medium`, relational + aux) + `Super-Hybrid` H=2 | 500 ms | ~2797 (+37 vs v7 in 84g; see `results/bench_v9_report.md`) |
 | `thornet-v7-h2` (`flags=25`) | `ThorNet-v7` + `Super-Hybrid` H=2 | 500 ms | ~2760 |
 | `thornet-v8-h2` | `ThorNet-v8.1` (HL-Gauss) + `Super-Hybrid` H=2 | 500 ms | ~2730 |
 | `thornet-v7-h2` (base) | `ThorNet-v7` + `Super-Hybrid` H=2 | 500 ms | 2723 |

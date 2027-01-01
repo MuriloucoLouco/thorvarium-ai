@@ -1,0 +1,512 @@
+{
+  "version": 9,
+  "arch": "thornet_v9_rel_hlgauss_ar",
+  "bin_file": "thornet_v9_medium.bin",
+  "total_params": 684484,
+  "cfg": {
+    "tokens": 12,
+    "in_dim": 24,
+    "d_model": 144,
+    "n_layers": 3,
+    "n_heads": 6,
+    "ff_dim": 384,
+    "coord_dim": 80,
+    "value_bins": 51,
+    "move_bins": 33,
+    "tgt_bins": 3,
+    "lead_bins": 9,
+    "wep_bins": 2
+  },
+  "meta": {
+    "version": 9,
+    "preset": "medium",
+    "iter": 24517,
+    "steps": 12552704,
+    "evals": 1104637952
+  },
+  "tensors": {
+    "slot_emb": {
+      "shape": [
+        1,
+        12,
+        144
+      ],
+      "offset": 0,
+      "len": 1728
+    },
+    "in_proj.weight": {
+      "shape": [
+        144,
+        24
+      ],
+      "offset": 1728,
+      "len": 3456
+    },
+    "in_proj.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 5184,
+      "len": 144
+    },
+    "in_norm.weight": {
+      "shape": [
+        144
+      ],
+      "offset": 5328,
+      "len": 144
+    },
+    "in_norm.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 5472,
+      "len": 144
+    },
+    "blocks.0.norm1.weight": {
+      "shape": [
+        144
+      ],
+      "offset": 5616,
+      "len": 144
+    },
+    "blocks.0.norm1.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 5760,
+      "len": 144
+    },
+    "blocks.0.qkv.weight": {
+      "shape": [
+        432,
+        144
+      ],
+      "offset": 5904,
+      "len": 62208
+    },
+    "blocks.0.qkv.bias": {
+      "shape": [
+        432
+      ],
+      "offset": 68112,
+      "len": 432
+    },
+    "blocks.0.proj.weight": {
+      "shape": [
+        144,
+        144
+      ],
+      "offset": 68544,
+      "len": 20736
+    },
+    "blocks.0.proj.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 89280,
+      "len": 144
+    },
+    "blocks.0.norm2.weight": {
+      "shape": [
+        144
+      ],
+      "offset": 89424,
+      "len": 144
+    },
+    "blocks.0.norm2.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 89568,
+      "len": 144
+    },
+    "blocks.0.fc1.weight": {
+      "shape": [
+        384,
+        144
+      ],
+      "offset": 89712,
+      "len": 55296
+    },
+    "blocks.0.fc1.bias": {
+      "shape": [
+        384
+      ],
+      "offset": 145008,
+      "len": 384
+    },
+    "blocks.0.fc2.weight": {
+      "shape": [
+        144,
+        384
+      ],
+      "offset": 145392,
+      "len": 55296
+    },
+    "blocks.0.fc2.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 200688,
+      "len": 144
+    },
+    "blocks.1.norm1.weight": {
+      "shape": [
+        144
+      ],
+      "offset": 200832,
+      "len": 144
+    },
+    "blocks.1.norm1.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 200976,
+      "len": 144
+    },
+    "blocks.1.qkv.weight": {
+      "shape": [
+        432,
+        144
+      ],
+      "offset": 201120,
+      "len": 62208
+    },
+    "blocks.1.qkv.bias": {
+      "shape": [
+        432
+      ],
+      "offset": 263328,
+      "len": 432
+    },
+    "blocks.1.proj.weight": {
+      "shape": [
+        144,
+        144
+      ],
+      "offset": 263760,
+      "len": 20736
+    },
+    "blocks.1.proj.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 284496,
+      "len": 144
+    },
+    "blocks.1.norm2.weight": {
+      "shape": [
+        144
+      ],
+      "offset": 284640,
+      "len": 144
+    },
+    "blocks.1.norm2.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 284784,
+      "len": 144
+    },
+    "blocks.1.fc1.weight": {
+      "shape": [
+        384,
+        144
+      ],
+      "offset": 284928,
+      "len": 55296
+    },
+    "blocks.1.fc1.bias": {
+      "shape": [
+        384
+      ],
+      "offset": 340224,
+      "len": 384
+    },
+    "blocks.1.fc2.weight": {
+      "shape": [
+        144,
+        384
+      ],
+      "offset": 340608,
+      "len": 55296
+    },
+    "blocks.1.fc2.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 395904,
+      "len": 144
+    },
+    "blocks.2.norm1.weight": {
+      "shape": [
+        144
+      ],
+      "offset": 396048,
+      "len": 144
+    },
+    "blocks.2.norm1.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 396192,
+      "len": 144
+    },
+    "blocks.2.qkv.weight": {
+      "shape": [
+        432,
+        144
+      ],
+      "offset": 396336,
+      "len": 62208
+    },
+    "blocks.2.qkv.bias": {
+      "shape": [
+        432
+      ],
+      "offset": 458544,
+      "len": 432
+    },
+    "blocks.2.proj.weight": {
+      "shape": [
+        144,
+        144
+      ],
+      "offset": 458976,
+      "len": 20736
+    },
+    "blocks.2.proj.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 479712,
+      "len": 144
+    },
+    "blocks.2.norm2.weight": {
+      "shape": [
+        144
+      ],
+      "offset": 479856,
+      "len": 144
+    },
+    "blocks.2.norm2.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 480000,
+      "len": 144
+    },
+    "blocks.2.fc1.weight": {
+      "shape": [
+        384,
+        144
+      ],
+      "offset": 480144,
+      "len": 55296
+    },
+    "blocks.2.fc1.bias": {
+      "shape": [
+        384
+      ],
+      "offset": 535440,
+      "len": 384
+    },
+    "blocks.2.fc2.weight": {
+      "shape": [
+        144,
+        384
+      ],
+      "offset": 535824,
+      "len": 55296
+    },
+    "blocks.2.fc2.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 591120,
+      "len": 144
+    },
+    "final_norm.weight": {
+      "shape": [
+        144
+      ],
+      "offset": 591264,
+      "len": 144
+    },
+    "final_norm.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 591408,
+      "len": 144
+    },
+    "move_emb.weight": {
+      "shape": [
+        33,
+        80
+      ],
+      "offset": 591552,
+      "len": 2640
+    },
+    "tgt_emb.weight": {
+      "shape": [
+        3,
+        80
+      ],
+      "offset": 594192,
+      "len": 240
+    },
+    "lead_emb.weight": {
+      "shape": [
+        9,
+        80
+      ],
+      "offset": 594432,
+      "len": 720
+    },
+    "wep_emb.weight": {
+      "shape": [
+        2,
+        80
+      ],
+      "offset": 595152,
+      "len": 160
+    },
+    "ship_fuse.weight": {
+      "shape": [
+        144,
+        368
+      ],
+      "offset": 595312,
+      "len": 52992
+    },
+    "ship_fuse.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 648304,
+      "len": 144
+    },
+    "move_head.weight": {
+      "shape": [
+        33,
+        144
+      ],
+      "offset": 648448,
+      "len": 4752
+    },
+    "move_head.bias": {
+      "shape": [
+        33
+      ],
+      "offset": 653200,
+      "len": 33
+    },
+    "tgt_head.weight": {
+      "shape": [
+        3,
+        144
+      ],
+      "offset": 653233,
+      "len": 432
+    },
+    "tgt_head.bias": {
+      "shape": [
+        3
+      ],
+      "offset": 653665,
+      "len": 3
+    },
+    "lead_head.weight": {
+      "shape": [
+        9,
+        144
+      ],
+      "offset": 653668,
+      "len": 1296
+    },
+    "lead_head.bias": {
+      "shape": [
+        9
+      ],
+      "offset": 654964,
+      "len": 9
+    },
+    "wep_head.weight": {
+      "shape": [
+        2,
+        144
+      ],
+      "offset": 654973,
+      "len": 288
+    },
+    "wep_head.bias": {
+      "shape": [
+        2
+      ],
+      "offset": 655261,
+      "len": 2
+    },
+    "val_fc1.weight": {
+      "shape": [
+        144,
+        144
+      ],
+      "offset": 655263,
+      "len": 20736
+    },
+    "val_fc1.bias": {
+      "shape": [
+        144
+      ],
+      "offset": 675999,
+      "len": 144
+    },
+    "val_fc2.weight": {
+      "shape": [
+        51,
+        144
+      ],
+      "offset": 676143,
+      "len": 7344
+    },
+    "val_fc2.bias": {
+      "shape": [
+        51
+      ],
+      "offset": 683487,
+      "len": 51
+    },
+    "edge_fc1.weight": {
+      "shape": [
+        32,
+        10
+      ],
+      "offset": 683538,
+      "len": 320
+    },
+    "edge_fc1.bias": {
+      "shape": [
+        32
+      ],
+      "offset": 683858,
+      "len": 32
+    },
+    "edge_fc2.weight": {
+      "shape": [
+        18,
+        32
+      ],
+      "offset": 683890,
+      "len": 576
+    },
+    "edge_fc2.bias": {
+      "shape": [
+        18
+      ],
+      "offset": 684466,
+      "len": 18
+    }
+  }
+}

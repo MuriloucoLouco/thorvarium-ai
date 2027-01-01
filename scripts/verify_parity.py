@@ -129,7 +129,11 @@ def verify_export(label: str, net: ThorNet, json_path: str):
 
 
 def main():
-    for name, rel in [("prod-v7", "models/thornet_v7.json"), ("prod-v8-fast", "models/thornet_v8_fast.json")]:
+    for name, rel in [
+        ("prod-v7", "models/thornet_v7.json"),
+        ("prod-v8-fast", "models/thornet_v8_fast.json"),
+        ("prod-v9-medium", "models/thornet_v9_medium.json"),
+    ]:
         full = os.path.join(ROOT, rel)
         if os.path.exists(full):
             net = ThorNet.load_from_export(full)

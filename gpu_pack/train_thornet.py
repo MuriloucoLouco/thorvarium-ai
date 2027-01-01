@@ -29,13 +29,18 @@ BC_RECORD_FLOATS = TOKENS * FEAT_DIM + 12 + 1
 TOP_NASH_K = 4
 
 
-def _policy_ce_per_sample(lm, lt, ll, lw, act, alive):
-    """Return per-sample masked policy CE [B] and head entropies."""
+def _policy_ce_per_sample(lm, lt, ll, lw, act, alive, opp_alive=None):
+    """Return per-sample masked policy CE [B] with dead-target safety guard."""
     denom = alive.sum(dim=-1).clamp_min(1.0)  # [B]
-    l_mv = (F.cross_entropy(lm.reshape(-1, MOVE_BINS), act[:, :, 0].reshape(-1), reduction="none").view(-1, 3) * alive).sum(dim=-1) / denom
-    l_tg = (F.cross_entropy(lt.reshape(-1, TGT_BINS), act[:, :, 1].reshape(-1), reduction="none").view(-1, 3) * alive).sum(dim=-1) / denom
-    l_ld = (F.cross_entropy(ll.reshape(-1, LEAD_BINS), act[:, :, 2].reshape(-1), reduction="none").view(-1, 3) * alive).sum(dim=-1) / denom
-    l_wp = (F.cross_entropy(lw.reshape(-1, WEP_BINS), act[:, :, 3].reshape(-1), reduction="none").view(-1, 3) * alive).sum(dim=-1) / denom
+    l_mv = (F.cross_entropy(lm.float().reshape(-1, MOVE_BINS), act[:, :, 0].reshape(-1), reduction="none").view(-1, 3) * alive).sum(dim=-1) / denom
+    if opp_alive is not None:
+        tgt_ok = opp_alive.gather(1, act[:, :, 1].clamp(0, TGT_BINS - 1)).float() * alive
+        tg_denom = tgt_ok.sum(dim=-1).clamp_min(1.0)
+        l_tg = (F.cross_entropy(lt.float().reshape(-1, TGT_BINS), act[:, :, 1].reshape(-1), reduction="none").view(-1, 3) * tgt_ok).sum(dim=-1) / tg_denom
+    else:
+        l_tg = (F.cross_entropy(lt.float().reshape(-1, TGT_BINS), act[:, :, 1].reshape(-1), reduction="none").view(-1, 3) * alive).sum(dim=-1) / denom
+    l_ld = (F.cross_entropy(ll.float().reshape(-1, LEAD_BINS), act[:, :, 2].reshape(-1), reduction="none").view(-1, 3) * alive).sum(dim=-1) / denom
+    l_wp = (F.cross_entropy(lw.float().reshape(-1, WEP_BINS), act[:, :, 3].reshape(-1), reduction="none").view(-1, 3) * alive).sum(dim=-1) / denom
     return l_mv + l_tg + l_ld + 0.6 * l_wp
 
 
@@ -97,6 +102,8 @@ def compute_loss_v9(
     """Exact Nash-distribution top-K policy loss + HL-Gauss value loss + KataGo auxiliary losses."""
     tokens, pooled, val_logits, pred_v = net.encode(obs)
     alive = (obs[:, :3, 0] > 0.5).float()
+    opp_alive_mask = obs[:, 3:6, 0] > 0.5
+    opp_alive_mask = torch.where(opp_alive_mask.any(dim=-1, keepdim=True), opp_alive_mask, torch.ones_like(opp_alive_mask))
     denom = alive.sum().clamp_min(1.0)
 
     # Exact Nash-weighted CE across top-K support plans (reusing encoded tokens!)
@@ -109,7 +116,7 @@ def compute_loss_v9(
         if (wk <= 1e-6).all():
             continue
         lm, lt, ll, lw = net.policy_logits_from_encoded(obs, tokens, pooled, acts_k[:, k])
-        ce_k = _policy_ce_per_sample(lm, lt, ll, lw, acts_k[:, k], alive)
+        ce_k = _policy_ce_per_sample(lm, lt, ll, lw, acts_k[:, k], alive, opp_alive=opp_alive_mask)
         loss_pi_per_sample = loss_pi_per_sample + wk * ce_k
         if k == 0:
             lm0, lw0 = lm, lw
@@ -132,11 +139,13 @@ def compute_loss_v9(
         pred_dmg, pred_kill, olm, olt, oll, olw = net.forward_aux(tokens, pooled)
         alive6 = (obs[:, :6, 0] > 0.5).float() * m.unsqueeze(-1)
         a6_sum = alive6.sum().clamp_min(1.0)
-        l_dmg = (((pred_dmg - aux_dmg) ** 2) * alive6).sum() / a6_sum
-        l_kill = (F.binary_cross_entropy_with_logits(pred_kill, aux_kill, reduction="none") * alive6).sum() / a6_sum
+        l_dmg = (((pred_dmg.float() - aux_dmg) ** 2) * alive6).sum() / a6_sum
+        l_kill = (F.binary_cross_entropy_with_logits(pred_kill.float(), aux_kill, reduction="none") * alive6).sum() / a6_sum
 
         opp_alive = (obs[:, 3:6, 0] > 0.5).float() * m.unsqueeze(-1)
-        opp_ce = _policy_ce_per_sample(olm, olt, oll, olw, aux_opp_act, opp_alive)
+        own_alive_mask = obs[:, :3, 0] > 0.5
+        own_alive_mask = torch.where(own_alive_mask.any(dim=-1, keepdim=True), own_alive_mask, torch.ones_like(own_alive_mask))
+        opp_ce = _policy_ce_per_sample(olm, olt, oll, olw, aux_opp_act, opp_alive, opp_alive=own_alive_mask)
         l_opp = (opp_ce * m).sum() / m_sum
         l_aux = 0.25 * l_dmg + 0.15 * l_kill + 0.20 * l_opp
 
@@ -216,8 +225,8 @@ class GpuReplayBuffer:
 
 
 @torch.no_grad()
-def _mutate_plans(base_plans: torch.Tensor) -> torch.Tensor:
-    """Mutate 1 ship per plan (movement sector, target, lead, or weapon) for GPU Best-Response Polish."""
+def _mutate_plans(base_plans: torch.Tensor, opp_alive: torch.Tensor) -> torch.Tensor:
+    """Mutate 1 ship per plan (move, alive target only, lead, or weapon) for GPU Best-Response Polish."""
     B, P, _, _ = base_plans.shape
     device = base_plans.device
     mut = base_plans.clone()
@@ -226,7 +235,8 @@ def _mutate_plans(base_plans: torch.Tensor) -> torch.Tensor:
     p_i = torch.arange(P, device=device).unsqueeze(0).expand(B, P)
     mut[b_i, p_i, ship_idx, 0] = torch.randint(0, MOVE_BINS, (B, P), device=device, dtype=mut.dtype)
     flip_t = torch.rand((B, P), device=device) < 0.35
-    new_t = torch.randint(0, TGT_BINS, (B, P), device=device, dtype=mut.dtype)
+    valid_t = torch.where(opp_alive.any(dim=-1, keepdim=True), opp_alive, torch.ones_like(opp_alive)).float()
+    new_t = torch.multinomial(valid_t, P, replacement=True).to(mut.dtype)
     mut[b_i, p_i, ship_idx, 1] = torch.where(flip_t, new_t, mut[b_i, p_i, ship_idx, 1])
     flip_l = torch.rand((B, P), device=device) < 0.50
     new_l = torch.randint(0, LEAD_BINS, (B, P), device=device, dtype=mut.dtype)
@@ -237,7 +247,7 @@ def _mutate_plans(base_plans: torch.Tensor) -> torch.Tensor:
 
 
 @torch.no_grad()
-def _gpu_best_response_polish(net, eval_pairs, own_k, opp_m, q_mat, o_own_km, o_opp_km, rew_km, done_km, shaping, gamma):
+def _gpu_best_response_polish(net, eval_pairs, obs_own, own_k, opp_m, q_mat, o_own_km, o_opp_km, rew_km, done_km, shaping, gamma, use_bf16=True):
     """
     1-step evolutionary Best-Response Polish in GPU VRAM:
     Mutates top-2 support plans for Team 1 against opponent's current Nash mixture pi_e0,
@@ -253,12 +263,14 @@ def _gpu_best_response_polish(net, eval_pairs, own_k, opp_m, q_mat, o_own_km, o_
     bot_idx = (-pi_o0).topk(P_mut, dim=-1).indices  # [N, 2]
 
     parents = own_k.gather(1, top_idx.unsqueeze(-1).unsqueeze(-1).expand(N, P_mut, 3, 4))
-    mutants = _mutate_plans(parents)  # [N, 2, 3, 4]
+    opp_alive = obs_own[:, 3:6, 0] > 0.5
+    mutants = _mutate_plans(parents, opp_alive)  # [N, 2, 3, 4]
 
     mo_own, mo_opp, m_rew, m_done = eval_pairs(mutants, opp_m, shaping_weight=shaping)
-    _, _, _, mv_o = net.encode(mo_own.reshape(-1, TOKENS, FEAT_DIM))
-    _, _, _, mv_e = net.encode(mo_opp.reshape(-1, TOKENS, FEAT_DIM))
-    mq = m_rew + (1.0 - m_done.float()) * gamma * (0.5 * (mv_o - mv_e)).view(N, P_mut, M)
+    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+        _, _, _, mv_o = net.encode(mo_own.reshape(-1, TOKENS, FEAT_DIM))
+        _, _, _, mv_e = net.encode(mo_opp.reshape(-1, TOKENS, FEAT_DIM))
+    mq = m_rew + (1.0 - m_done.float()) * gamma * (0.5 * (mv_o.float() - mv_e.float())).view(N, P_mut, M)
 
     # Expected payoff vs opponent Nash mixture pi_e0
     mut_ev = (mq * pi_e0.unsqueeze(1)).sum(dim=-1)  # [N, 2]
@@ -448,21 +460,24 @@ def train_rl_gpu(args):
             pg["lr"] = cur_lr
 
         net.eval()
+        use_bf16 = bool(args.bf16)
         with torch.no_grad():
-            own_k, _ = net.sample_k_unique(obs_own, k_samples=K, temp=1.05, used_penalty=0.8, stratified=is_v9)
-            opp_m, _ = net.sample_k_unique(obs_opp, k_samples=M, temp=1.05, used_penalty=0.8, stratified=is_v9)
-            if league_envs > 0 and league:
-                opp_m[:league_envs], _ = league[it % len(league)].sample_k_unique(obs_opp[:league_envs], k_samples=M, temp=1.0, used_penalty=0.8, stratified=is_v9)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                own_k, _ = net.sample_k_unique(obs_own, k_samples=K, temp=1.05, used_penalty=0.8, stratified=is_v9)
+                opp_m, _ = net.sample_k_unique(obs_opp, k_samples=M, temp=1.05, used_penalty=0.8, stratified=is_v9)
+                if league_envs > 0 and league:
+                    opp_m[:league_envs], _ = league[it % len(league)].sample_k_unique(obs_opp[:league_envs], k_samples=M, temp=1.0, used_penalty=0.8, stratified=is_v9)
 
             o_own_km, o_opp_km, rew_km, done_km = eval_pairs(own_k, opp_m, shaping_weight=args.shaping)
             total_evals += N * K * M
-            _, _, _, v_o = net.encode(o_own_km.reshape(-1, TOKENS, FEAT_DIM))
-            _, _, _, v_e = net.encode(o_opp_km.reshape(-1, TOKENS, FEAT_DIM))
-            q_mat = rew_km + (1.0 - done_km.float()) * args.gamma * (0.5 * (v_o - v_e)).view(N, K, M)
+            with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                _, _, _, v_o = net.encode(o_own_km.reshape(-1, TOKENS, FEAT_DIM))
+                _, _, _, v_e = net.encode(o_opp_km.reshape(-1, TOKENS, FEAT_DIM))
+            q_mat = rew_km + (1.0 - done_km.float()) * args.gamma * (0.5 * (v_o.float() - v_e.float())).view(N, K, M)
 
             if is_v9 and args.br_polish:
                 own_k, q_mat, o_own_km, o_opp_km, rew_km, done_km, br_ev = _gpu_best_response_polish(
-                    net, eval_pairs, own_k, opp_m, q_mat, o_own_km, o_opp_km, rew_km, done_km, args.shaping, args.gamma
+                    net, eval_pairs, obs_own, own_k, opp_m, q_mat, o_own_km, o_opp_km, rew_km, done_km, args.shaping, args.gamma, use_bf16=use_bf16
                 )
                 total_evals += br_ev
 
@@ -474,13 +489,15 @@ def train_rl_gpu(args):
                 opp_t1 = opp_m.gather(1, (top_flat % M).unsqueeze(-1).unsqueeze(-1).expand(N, P, 3, 4))
                 o1_o = o_own_km.view(N, K * M, TOKENS, FEAT_DIM).gather(1, top_flat.unsqueeze(-1).unsqueeze(-1).expand(N, P, TOKENS, FEAT_DIM))
                 o1_e = o_opp_km.view(N, K * M, TOKENS, FEAT_DIM).gather(1, top_flat.unsqueeze(-1).unsqueeze(-1).expand(N, P, TOKENS, FEAT_DIM))
-                own_t2, _ = net.sample_k_unique(o1_o.reshape(-1, TOKENS, FEAT_DIM), k_samples=1, temp=0.0)
-                opp_t2, _ = net.sample_k_unique(o1_e.reshape(-1, TOKENS, FEAT_DIM), k_samples=1, temp=0.0)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                    own_t2, _ = net.sample_k_unique(o1_o.reshape(-1, TOKENS, FEAT_DIM), k_samples=1, temp=0.0)
+                    opp_t2, _ = net.sample_k_unique(o1_e.reshape(-1, TOKENS, FEAT_DIM), k_samples=1, temp=0.0)
                 o2_o, o2_e, r2, d2 = eval_h2(own_t1, opp_t1, own_t2[:, 0].view(N, P, 3, 4), opp_t2[:, 0].view(N, P, 3, 4), shaping_weight=args.shaping)
                 total_evals += N * P
-                _, _, _, v2_o = net.encode(o2_o.reshape(-1, TOKENS, FEAT_DIM))
-                _, _, _, v2_e = net.encode(o2_e.reshape(-1, TOKENS, FEAT_DIM))
-                q2_p = r2 + (1.0 - d2.float()) * args.gamma * (0.5 * (v2_o - v2_e)).view(N, P)
+                with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                    _, _, _, v2_o = net.encode(o2_o.reshape(-1, TOKENS, FEAT_DIM))
+                    _, _, _, v2_e = net.encode(o2_e.reshape(-1, TOKENS, FEAT_DIM))
+                q2_p = r2 + (1.0 - d2.float()) * args.gamma * (0.5 * (v2_o.float() - v2_e.float())).view(N, P)
                 q_h2_p = rew_km.view(N, K * M).gather(1, top_flat) + (1.0 - done_km.view(N, K * M).gather(1, top_flat).float()) * args.gamma * q2_p
                 qf = q_mat.view(N, K * M).clone()
                 qf.scatter_(1, top_flat, 0.5 * qf.gather(1, top_flat) + 0.5 * q_h2_p)
@@ -578,12 +595,14 @@ def train_rl_gpu(args):
                 opt.zero_grad(set_to_none=True)
                 if is_v9:
                     bo, bak, bpk, bv, bdmg, bkill, bopp, bhax = buf.sample(args.batch_size)
-                    l_pi, l_v, l_aux, st_b = compute_loss_v9(net, bo, bak, bpk, bv, bdmg, bkill, bopp, bhax, ent_coef=args.ent_coef)
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        l_pi, l_v, l_aux, st_b = compute_loss_v9(net, bo, bak, bpk, bv, bdmg, bkill, bopp, bhax, ent_coef=args.ent_coef)
                     (l_pi + val_w * l_v + l_aux).backward()
                     l_aux_v += l_aux.item()
                 else:
                     bo, ba, bv = buf.sample(args.batch_size)
-                    l_pi, l_v, st_b = compute_loss(net, bo, ba, bv, ent_coef=args.ent_coef)
+                    with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
+                        l_pi, l_v, st_b = compute_loss(net, bo, ba, bv, ent_coef=args.ent_coef)
                     (l_pi + val_w * l_v).backward()
                 torch.nn.utils.clip_grad_norm_(net.parameters(), 1.0)
                 opt.step()
@@ -662,6 +681,8 @@ def main():
     ap.add_argument("--h2-top", type=int, default=8)
     ap.add_argument("--br-polish", action="store_true", default=True)
     ap.add_argument("--no-br-polish", dest="br_polish", action="store_false")
+    ap.add_argument("--bf16", action="store_true", default=True)
+    ap.add_argument("--no-bf16", dest="bf16", action="store_false")
     ap.add_argument("--gamma", type=float, default=0.99)
     ap.add_argument("--shaping", type=float, default=0.0)
     ap.add_argument("--minutes", type=float, default=30.0)
