@@ -35,4 +35,6 @@ From the 696-game connected ladder (`results/bench_v9_ladder.md`, anchored at `l
 
 For the full turn-by-turn strategic autopsy of `ThorNet-v9` (winning strategies, failure patterns, and arsenal matrix), see [`../../results/bench_v9_strategy_analysis.md`](../../results/bench_v9_strategy_analysis.md).
 
+For deep-search time-scaling (`500 ms` / `2s` / `5s`, 174 mirrored games comparing `v7`, `v8`, and `v9`), see [`../../results/bench_v9_time_scaling.md`](../../results/bench_v9_time_scaling.md) — where `v8-5s` reaches **3046 Elo** (`+92 Elo` over `v8-500ms`, `#1 overall`) due to HL-Gauss value calibration (`MSE = 0.0208`), while `v7-5s` degrades (`2907 Elo`) from scalar `tanh` over-searching.
+
 Historical experiment devlogs are preserved under [`../archive/`](../archive/).

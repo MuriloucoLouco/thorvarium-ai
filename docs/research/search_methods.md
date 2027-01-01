@@ -108,6 +108,12 @@ Three algorithmic refinements in `super_hybrid.hpp` are controlled by a bitmask 
 - **`SH_FLAG_COORD_POLISH` (bit 3, value `8`):** After Stage 1 pruning, runs coordinate-ascent polishing on the top candidate plans—perturbing one ship's `(dest_x, dest_y, aim_x, aim_y)` at a time while holding teammates fixed—to tighten lead-aiming and dodging against the opponent's Nash mixture.
 - **`SH_FLAG_NASH_COUNTER` (bit 4, value `16`):** Before finalizing Stage 2, explicitly computes a targeted counter-plan maximizing expected payoff directly against the Stage 1 opponent Nash distribution $y^{(1)}$ and injects it into the Stage 2 row pool, eliminating blind spots where the opponent's mixed strategy puts mass on a single exploitable line.
 
+### 3.5 Deep-Budget Scaling Behavior (`500 ms` → `2s` → `5s`)
+In the 174-game deep-search scaling benchmark (`results/bench_v9_time_scaling.md`), because `pop_size = 28` and `top_k = 10` are currently fixed constants regardless of time budget, increasing `time_budget_ms` from `500 ms` to `5000 ms` primarily extends Stage 1 (`NNUE` + evolutionary Double Oracle) rather than widening Stage 2's $10 \times 10$ neural subgame. As a result, search scaling depends strongly on Stage 2 value calibration:
+- **`ThorNet-v8` (`HL-Gauss 51 bins`, `MSE = 0.0208`):** Scales monotonically (`2954 → 2974 → 3046 Elo`, `+92 Elo`, `#1 overall`).
+- **`ThorNet-v7` (scalar `tanh`):** Suffers value over-optimization (`2995 → 2970 → 2907 Elo`, `-88 Elo`) as prolonged Stage 1 mutation exploits uncalibrated `tanh` saturation.
+- **`ThorNet-v9` (`medium`, `C0 MSE = 0.1336`):** Remains roughly flat (`2961 → 2928 → 2919 Elo`), pointing to budget-adaptive `top_k` scaling and tighter `C0` calibration as the main levers for deep-budget play.
+
 ---
 
 ## 4. Regime-Adaptive Time Allocation & SM-MCTS
