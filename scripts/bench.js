@@ -138,12 +138,15 @@ function summarize_pair(a_id, b_id, matches) {
 }
 
 const LADDER_ROSTER = [
+  { id: 'v9-500ms', agent: 'thornet-v9-h2', budget: 500 },
   { id: 'v8-500ms', agent: 'thornet-v8-h2', budget: 500 },
   { id: 'v7-500ms', agent: 'thornet-v7-h2', budget: 500 },
   { id: 'v5-500ms', agent: 'alphastar-h2', budget: 500 },
+  { id: 'v9-100ms', agent: 'thornet-v9-h2', budget: 100 },
   { id: 'v8-100ms', agent: 'thornet-v8-h2', budget: 100 },
   { id: 'v7-100ms', agent: 'thornet-v7-h2', budget: 100 },
   { id: 'v5-100ms', agent: 'alphastar-h2', budget: 100 },
+  { id: 'v9-pure', agent: 'thornet-v9-pure', budget: 50, fixed_threads: 1 },
   { id: 'v8-pure', agent: 'thornet-v8-pure', budget: 50, fixed_threads: 1 },
   { id: 'v7-pure', agent: 'thornet-v7-pure', budget: 50, fixed_threads: 1 },
   { id: 'v6-pure', agent: 'alphazero-v6-pure', budget: 50, fixed_threads: 1 },
@@ -349,13 +352,16 @@ if (!isMainThread) {
     if (opts.mode === 'ladder') {
       const byId = Object.fromEntries(LADDER_ROSTER.map((r) => [r.id, r]));
       const pairs = [
-        ['v8-500ms', 'v7-500ms', 12], ['v7-500ms', 'v5-500ms', 12],
-        ['v8-100ms', 'v7-100ms', 12], ['v7-100ms', 'v5-100ms', 12],
-        ['v7-500ms', 'v7-100ms', 12], ['v8-100ms', 'v8-pure', 12],
-        ['v7-100ms', 'v7-pure', 12], ['v8-pure', 'v7-pure', 12],
-        ['v7-pure', 'v6-pure', 12], ['v7-pure', 'v5-pure', 12],
-        ['v5-pure', 'nnue-v7-100ms', 12], ['nnue-v7-100ms', 'hardcore', 12],
-        ['hardcore', 'legacy-dificil', 12],
+        ['v9-500ms', 'v8-500ms', 18], ['v9-500ms', 'v7-500ms', 18], ['v8-500ms', 'v7-500ms', 18],
+        ['v9-500ms', 'v5-500ms', 12], ['v7-500ms', 'v5-500ms', 12],
+        ['v9-500ms', 'v9-100ms', 12], ['v8-500ms', 'v8-100ms', 12], ['v7-500ms', 'v7-100ms', 12],
+        ['v9-100ms', 'v8-100ms', 15], ['v9-100ms', 'v7-100ms', 15], ['v8-100ms', 'v7-100ms', 15],
+        ['v7-100ms', 'v5-100ms', 12], ['v9-100ms', 'v9-pure', 12], ['v8-100ms', 'v8-pure', 12],
+        ['v7-100ms', 'v7-pure', 12],
+        ['v9-pure', 'v8-pure', 18], ['v9-pure', 'v7-pure', 18], ['v8-pure', 'v7-pure', 18],
+        ['v7-pure', 'v6-pure', 15], ['v7-pure', 'v5-pure', 15], ['v9-pure', 'v5-pure', 12],
+        ['v5-pure', 'nnue-v7-100ms', 15], ['nnue-v7-100ms', 'hardcore', 15],
+        ['hardcore', 'legacy-dificil', 15],
       ];
       const jobs = [];
       let sid = opts.seed;

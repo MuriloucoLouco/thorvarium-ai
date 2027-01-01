@@ -95,6 +95,13 @@ $$
 
 Replacing scalar MSE with HL-Gauss eliminates gradient saturation near $\pm 1$ and improves value calibration on high-variance scenarios (measured C1 probe MSE dropped from `0.068` in v7 to `0.0208` in v8.1).
 
+### 3.5 ThorNet-v9 Upgrades (Relational Edge-Biased Attention, Masked Pooling & Auxiliary Heads)
+`ThorNet-v9` (`models/thornet_v9_medium.{json,bin}`, `medium` preset: `d_model=144, n_layers=3, n_heads=6, ff_dim=384, coord_dim=80`, `684,484` inference params, `0.98 ms/eval` in C++17 AVX2, parity `7.15e-6`) extends `v8` with three architectural additions:
+
+1. **Pairwise Edge-Biased Attention ($E \in \mathbb{R}^{12 \times 12 \times 10}$):** Computed identically from `obs` in PyTorch (`compute_edge_features`) and C++17 (`V7NetCPP::compute_edge_features`). Channels encode signed relative displacement $(\Delta x / 620, \Delta y / 470)$, normalized distance $d / 778$, unit direction $(\cos\theta, \sin\theta)$, exact `los_blocked(i, j)` segment-AABB intersection against **colliding** asteroids (`k >= 1`, tokens `7..10`, matching `battle_engine.js`), AoE proximity flags (`dist <= 70` for Grenade, `dist <= 110` for EMP), team relation (`+1 / -1 / 0`), and `both_active`. A shared MLP (`10 → 32 → L·H`) projects $E$ into attention biases added to $Q K^\top / \sqrt{d_h}$ in every layer and head.
+2. **Masked Active-Token Pooling:** Averages `final_norm(H)` strictly over active tokens (`obs[:, :, 0] > 0.5`), preventing empty asteroid slots in `C0`/`C2` from diluting ship representations.
+3. **Training-Only Auxiliary Physics & Opponent Heads (`0.00 ms` CPU cost):** During GPU training, auxiliary heads on the trunk predict next-turn per-ship damage (`aux_dmg`, 6 floats), next-turn kills (`aux_kill`, 6 logits), and opponent 3-ship actions (`aux_opp_*`). All `aux_*` parameters are stripped during `.bin` export.
+
 ---
 
 ## 4. NNUE (`agents/hybrid/nn_core.js`, `engine/native/core/features.hpp`)

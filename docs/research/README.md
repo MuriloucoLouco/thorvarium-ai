@@ -12,20 +12,27 @@ These implementations are replaceable: adding a new model family or training loo
 
 ## Summary of Current Standings
 
-From the 924-game connected ladder (`results/bench_v7_ladder.md`, anchored at `legacy-dificil = 1000`, plus the 120-game `flags=25` A/B):
+From the 696-game connected ladder (`results/bench_v9_ladder.md`, anchored at `legacy-dificil = 1000`, all `h2` agents using `flags=25`):
 
-| Agent | Paradigm | Time Budget | Elo (BT-MLE) |
-| :--- | :--- | ---: | ---: |
-| `thornet-v9-h2` (`flags=25`) | `ThorNet-v9` (`medium`, relational + aux) + `Super-Hybrid` H=2 | 500 ms | ~2797 (+37 vs v7 in 84g; see `results/bench_v9_report.md`) |
-| `thornet-v7-h2` (`flags=25`) | `ThorNet-v7` + `Super-Hybrid` H=2 | 500 ms | ~2760 |
-| `thornet-v8-h2` | `ThorNet-v8.1` (HL-Gauss) + `Super-Hybrid` H=2 | 500 ms | ~2730 |
-| `thornet-v7-h2` (base) | `ThorNet-v7` + `Super-Hybrid` H=2 | 500 ms | 2723 |
-| `alphastar-h2` (v5) | `AlphaStar-v5` + `Super-Hybrid` H=2 | 500 ms | 2675 |
-| `thornet-v7-pure` | `ThorNet-v7` forward pass only | ~0.3 ms | 2062 |
-| `alphazero-v6-pure` | `AlphaZero-v6` forward pass only | ~1.8 ms | 2055 |
-| `alphastar-pure` (v5) | `AlphaStar-v5` forward pass only | ~1.2 ms | 2014 |
-| `nnue-v6-native` | `NNUE` + Double Oracle H=1 | 100 ms | 1790 |
-| `hardcore` | Hand-crafted heuristic | ~5 ms | 1385 |
-| `legacy-dificil` | Original game AI (anchor) | ~1 ms | 1000 |
+| Agent | Paradigm | Time Budget | Elo (BT-MLE) | Glicko-2 (±2RD) |
+| :--- | :--- | ---: | ---: | ---: |
+| `v8-500ms` | `ThorNet-v8.1` (HL-Gauss, 225k) + `Super-Hybrid` H=2 | 500 ms | **3001** | 3026 ± 106 |
+| `v7-500ms` | `ThorNet-v7` (220k) + `Super-Hybrid` H=2 | 500 ms | **2995** | 3015 ± 94 |
+| `v9-500ms` | `ThorNet-v9` (`medium`, 684k, relational + aux) + `Super-Hybrid` H=2 | 500 ms | **2977** | 2983 ± 94 |
+| `v5-500ms` | `AlphaStar-v5` + `Super-Hybrid` H=2 | 500 ms | **2958** | 2943 ± 146 |
+| **`v9-100ms`** | **`ThorNet-v9` (`medium`) + `Super-Hybrid` H=2** | **100 ms** | **2878** | **2894 ± 110** |
+| `v7-100ms` | `ThorNet-v7` + `Super-Hybrid` H=2 | 100 ms | **2844** | 2844 ± 96 |
+| `v8-100ms` | `ThorNet-v8.1` + `Super-Hybrid` H=2 | 100 ms | **2839** | 2829 ± 110 |
+| `v5-100ms` | `AlphaStar-v5` + `Super-Hybrid` H=2 | 100 ms | **2816** | 2802 ± 204 |
+| `v7-pure` | `ThorNet-v7` forward pass only | ~0.3 ms | **2211** | 2247 ± 90 |
+| `v8-pure` | `ThorNet-v8.1` forward pass only | ~0.3 ms | **2179** | 2164 ± 116 |
+| `v5-pure` | `AlphaStar-v5` forward pass only | ~1.2 ms | **2132** | 2150 ± 114 |
+| `v9-pure` | `ThorNet-v9` (`medium`) forward pass only | ~1.0 ms | **2120** | 2076 ± 104 |
+| `nnue-v7-100ms` | `NNUE` + Double Oracle H=1 | 100 ms | **1949** | 1962 ± 150 |
+| `v6-pure` | `AlphaZero-v6` forward pass only | ~1.8 ms | **1925** | 1799 ± 210 |
+| `hardcore` | Hand-crafted heuristic | ~5 ms | **1591** | 1567 ± 184 |
+| `legacy-dificil` | Original game AI (anchor) | ~1 ms | **1000** | 807 ± 296 |
+
+For the full turn-by-turn strategic autopsy of `ThorNet-v9` (winning strategies, failure patterns, and arsenal matrix), see [`../../results/bench_v9_strategy_analysis.md`](../../results/bench_v9_strategy_analysis.md).
 
 Historical experiment devlogs are preserved under [`../archive/`](../archive/).

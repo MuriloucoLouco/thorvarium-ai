@@ -78,3 +78,13 @@ However, overall Elo across C0/C1/C2 tied `v7` (`~2730` vs `~2760` at 500 ms). P
 - **Training search width bottleneck:** Sampling only $K = 4$ candidates per team during GPU self-play limits the policy improvement operator to a $4 \times 4$ matrix; once the policy saturates on its own 4 proposals, CFR+ provides diminishing target signal.
 
 Breaking past the ~2760 Elo ceiling requires scaling the neural architecture (`large` preset: ~1.22M params, 4 layers, $d=192$), widening GPU self-play matrices ($K = 8$ or $12$), and training against an explicit multi-archetype loadout pool (`scripts/bench.js --mode arsenal`).
+
+### 3.4 ThorNet-v9 (`medium`, 684k params, 2-Hour L40S Run)
+`ThorNet-v9` upgraded the GPU training loop (`gpu_pack/train_thornet.py`, `12.54M` steps / ~20M dual-perspective transitions in 2h on L40S using `bfloat16` Tensor Cores and `num_envs=512`) with:
+- Stratified `K=8 × M=8` candidate sampling + `h2_top = 8` + 40 CFR+ iterations.
+- **GPU 1-step Best-Response Polish:** Mutates top-2 support plans against the opponent's preliminary Nash mixture (strictly masked to alive enemy targets) and swaps in strictly improving counters.
+- **Exact Top-4 Nash-Distribution Policy Loss + Dual-Perspective Replay:** Stores the top-4 Nash support plans (`uint8`) and normalized weights $\pi_k$, training with $\sum_{k=1}^4 \pi_k\,\text{CE}(\theta(s), a_k)$ across both `obs_own` and `obs_opp` on self-play environments, plus auxiliary physics/opponent losses (`0.25·dmg + 0.15·kill + 0.20·opp`).
+
+**Empirical findings (`results/bench_v9_ladder.md`, `results/bench_v9_strategy_analysis.md`):**
+- **Search amplification & 100 ms #1:** On the 696-game connected ladder, `v9-100ms` ranked **#1 in the 100 ms tier (`2878 Elo`, `+34` over `v7-100ms`, `+39` over `v8-100ms`)**, and `v9-500ms` (`2977 Elo`) finished in a statistical 3-way tie at the top with `v8-500ms` (`3001`) and `v7-500ms` (`2995`), while winning `+37 Elo` (`42-9-33`, `55.4%`) head-to-head vs `v7-500ms` across 84 mirrored games.
+- **Pure-policy gap & behavioral bottlenecks:** `v9-pure` (`2120 Elo`, `-91` vs `v7-pure`) over-indexes on `TORPEDO` (`93%` usage, `GRENADE` only `6%`, `SHIELD < 1%`), hugs arena walls (`70–73%` of ship-turns), and sprints at `96.5%` max speed. Under search, `v9-h2` wins by combining focus-fire (`71%`), lowest-HP targeting (`57%`), Grenade pressure (`29%`), wider pincer angles (`73°`), and `C1` asteroid LOS (`66%` pure vs `v7`), but still suffers from under-converged `C0` value calibration (`Probe MSE = 0.1336` in `C0` vs `0.0294` in `C1`, caused by keeping `grad_steps=4` at `num_envs=512`), leading to occasional `-550 HP` burst-swing losses and blown Turn-5 leads (`17–25%` of losses).
