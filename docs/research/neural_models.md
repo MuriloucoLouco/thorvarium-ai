@@ -38,21 +38,32 @@ Every game state is canonicalized from the acting team's perspective into 12 fix
 ### 3.2 Encoder Backbone (Pre-LayerNorm Entity Transformer)
 Input tokens are projected to $d_{\text{model}}$ (`fast`: $d=96$, 4 heads, 2 layers, $d_{\text{ff}}=256$, ~220k params; `large`: $d=192$, 6 heads, 4 layers, $d_{\text{ff}}=512$, ~1.22M params):
 
-$$H^{(0)} = \text{Linear}_{24 \to d}(X) + E_{\text{type}}, \qquad E_{\text{type}} \in \mathbb{R}^{12 \times d}$$
+$$
+H^{(0)} = \text{Linear}_{24 \to d}(X) + E_{\text{type}}, \qquad E_{\text{type}} \in \mathbb{R}^{12 \times d}
+$$
 
 Each transformer block $\ell = 1 \dots L$ applies Pre-LayerNorm Multi-Head Self-Attention and a GELU feed-forward residual block:
 
-$$H^{(\ell)'} = H^{(\ell-1)} + \text{MHA}\bigl(\text{LN}_1^{(\ell)}(H^{(\ell-1)})\bigr)$$
-$$H^{(\ell)} = H^{(\ell)'} + W_2^{(\ell)} \text{GELU}\bigl(W_1^{(\ell)} \text{LN}_2^{(\ell)}(H^{(\ell)'})\bigr)$$
+$$
+H^{(\ell)'} = H^{(\ell-1)} + \text{MHA}\bigl(\text{LN}_1^{(\ell)}(H^{(\ell-1)})\bigr)
+$$
+
+$$
+H^{(\ell)} = H^{(\ell)'} + W_2^{(\ell)} \text{GELU}\bigl(W_1^{(\ell)} \text{LN}_2^{(\ell)}(H^{(\ell)'})\bigr)
+$$
 
 After final normalization $Z = \text{LN}_{\text{out}}(H^{(L)}) \in \mathbb{R}^{12 \times d}$, attention pooling produces a global context vector:
 
-$$\alpha = \text{softmax}\bigl(w_{\text{pool}}^\top Z^\top\bigr) \in \Delta_{12}, \qquad p = \sum_{k=0}^{11} \alpha_k Z_k \in \mathbb{R}^d$$
+$$
+\alpha = \text{softmax}\bigl(w_{\text{pool}}^\top Z^\top\bigr) \in \Delta_{12}, \qquad p = \sum_{k=0}^{11} \alpha_k Z_k \in \mathbb{R}^d
+$$
 
 ### 3.3 Autoregressive Multimodal Policy Head
 For each allied ship $s \in \{0, 1, 2\}$ sequentially, the policy head conditions on the ship's token embedding $Z_s$, the pooled global state $p$, and a running **team coordination context** $c_s \in \mathbb{R}^{d_{\text{coord}}}$ ($d_{\text{coord}} = 64$, initialized $c_0 = \mathbf{0}$):
 
-$$h_s = \text{GELU}\bigl(W_{\text{pol}} [Z_s \,\|\, p \,\|\, c_s] + b_{\text{pol}}\bigr) \in \mathbb{R}^d$$
+$$
+h_s = \text{GELU}\bigl(W_{\text{pol}} [Z_s \,\Vert\, p \,\Vert\, c_s] + b_{\text{pol}}\bigr) \in \mathbb{R}^d
+$$
 
 Four discrete categorical heads emit logits from $h_s$:
 1. **Movement (`33` classes):** Index `0` = stay in place; indices `1..16` = 16 angles at $50\%$ max speed; indices `17..32` = 16 angles at $100\%$ max speed.
@@ -62,7 +73,9 @@ Four discrete categorical heads emit logits from $h_s$:
 
 After sampling (or taking argmax) $(m_s, t_s, l_s, w_s)$ for alive ship $s < 2$, the coordination context is updated via learned embeddings before decoding ship $s+1$:
 
-$$c_{s+1} = c_s + E_{\text{move}}(m_s) + E_{\text{tgt}}(t_s) + E_{\text{lead}}(l_s) + E_{\text{wep}}(w_s)$$
+$$
+c_{s+1} = c_s + E_{\text{move}}(m_s) + E_{\text{tgt}}(t_s) + E_{\text{lead}}(l_s) + E_{\text{wep}}(w_s)
+$$
 
 This allows ship 1 and ship 2 to explicitly coordinate crossfire, pincer paths, and focus-fire with ship 0's already-committed plan. At inference time (`v7_sample_k_native`), sampling $K$ unique joint plans yields genuinely distinct multimodal tactical hypotheses rather than noisy perturbations around a single mean.
 
@@ -72,7 +85,11 @@ Both versions compute a hidden value representation $h_v = \text{GELU}(W_{v1} p 
 - **ThorNet-v7 (`value_bins = 1`):** Predicts a single scalar $v = \tanh(w_{v2}^\top h_v + b_{v2}) \in [-1, 1]$ trained with Huber / MSE regression loss.
 - **ThorNet-v8 (`value_bins = 51`):** Implements **Histogram Loss with Gaussian smoothing (HL-Gauss)** (Farebrother et al., 2024). The value head outputs 51 logits $z \in \mathbb{R}^{51}$ over uniform bin edges $b_0, \dots, b_{51}$ spanning $[-1, 1]$ (width $\Delta = 2/51$, bin centers $c_k = -1 + (k + 0.5)\Delta$, smoothing $\sigma = 0.75\Delta$).
   - **Target distribution** for scalar target $y \in [-1, 1]$:
-    $$q_k(y) = \Phi\!\left(\frac{b_{k+1} - y}{\sigma}\right) - \Phi\!\left(\frac{b_k - y}{\sigma}\right), \qquad \Phi(u) = \frac{1}{2}\left(1 + \text{erf}\!\left(\frac{u}{\sqrt{2}}\right)\right)$$
+
+$$
+q_k(y) = \Phi\!\left(\frac{b_{k+1} - y}{\sigma}\right) - \Phi\!\left(\frac{b_k - y}{\sigma}\right), \qquad \Phi(u) = \frac{1}{2}\left(1 + \text{erf}\!\left(\frac{u}{\sqrt{2}}\right)\right)
+$$
+
   - **Training loss:** Cross-entropy $\mathcal{L}_v = -\sum_{k=0}^{50} q_k(y) \log \text{softmax}(z)_k$.
   - **Scalar expectation at inference:** $\hat{v} = \sum_{k=0}^{50} \text{softmax}(z)_k \, c_k \in [-1, 1]$.
 

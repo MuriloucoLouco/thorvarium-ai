@@ -22,7 +22,11 @@ Naive all-pairs round-robin tournaments waste games when agents differ by >500 E
 `arena/rating.js` computes two complementary metrics from the match graph:
 
 - **Bradley-Terry MLE (Elo):** Solves for latent log-strengths $\theta_i$ maximizing match log-likelihood (counting draws as half-win/half-loss), then maps $\theta_i$ to an Elo scale relative to a chosen anchor agent:
-  $$E_i = E_{\text{anchor}} + \frac{400}{\ln 10}(\theta_i - \theta_{\text{anchor}})$$
+
+$$
+E_i = E_{\text{anchor}} + \frac{400}{\ln 10}(\theta_i - \theta_{\text{anchor}})
+$$
+
 - **Glicko-2 ($\pm 2\text{RD}$):** Estimates rating uncertainty (`RD`), showing whether an Elo gap is statistically resolved or still within sampling noise.
 
 ---

@@ -18,8 +18,12 @@ Each RL iteration runs `B` parallel self-play episodes against a mixed opponent 
 3. **Batched CFR+ Equilibrium (`batched_cfr_plus`):** Runs 80 alternating Regret Matching+ iterations in parallel over all $B$ matrices to obtain equilibrium mixed strategies $(x^*, y^*) \in \Delta_4 \times \Delta_4$ and equilibrium value $v_{\text{eq}} = (x^*)^\top U y^*$.
 4. **Action Execution & Target Construction:** Both teams sample their executed plan from $(x^*, y^*)$ and advance the environment. At episode completion, each transition receives:
    - **Blended Value Target:**
-     $$y_t = 0.70 \cdot z_{\text{disc}, t} + 0.30 \cdot v_{\text{eq}, t}$$
-     where $z_{\text{disc}, t} = \gamma^{T - t} R(s_T)$ is the discounted terminal game outcome ($\gamma = 0.99$) and $v_{\text{eq}, t}$ is the immediate CFR+ matrix equilibrium value.
+
+$$
+y_t = 0.70 \cdot z_{\text{disc}, t} + 0.30 \cdot v_{\text{eq}, t}
+$$
+
+   where $z_{\text{disc}, t} = \gamma^{T - t} R(s_T)$ is the discounted terminal game outcome ($\gamma = 0.99$) and $v_{\text{eq}, t}$ is the immediate CFR+ matrix equilibrium value.
    - **Nash-Weighted Policy Distillation:** Minimizes cross-entropy toward the CFR+ equilibrium distribution $x^*$ over the $K$ sampled plans, regularized by entropy bonus and KL/BC anchor weight to preserve multimodal diversity.
 
 ### 1.3 Telemetry & Checkpointing

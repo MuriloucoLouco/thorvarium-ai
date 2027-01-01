@@ -6,11 +6,15 @@ In turn-based sequential games (chess, Go), minimax / Alpha-Beta search computes
 
 Given a finite set of candidate joint plans for Team 1, $\mathcal{P}_1 = \{p_1, \dots, p_M\}$, and for Team 2, $\mathcal{P}_2 = \{q_1, \dots, q_N\}$, we evaluate every pair $(p_i, q_j)$ by simulating the deterministic turn transition $s_{i,j} = T(s, p_i, q_j)$ and scoring the resulting state with an evaluation function $V(s_{i,j}) \in [-1, 1]$. This yields the payoff matrix:
 
-$$U \in \mathbb{R}^{M \times N}, \qquad U_{i,j} = V\bigl(T(s, p_i, q_j)\bigr)$$
+$$
+U \in \mathbb{R}^{M \times N}, \qquad U_{i,j} = V\bigl(T(s, p_i, q_j)\bigr)
+$$
 
 By von Neumann's minimax theorem, the game has a unique minimax value $v^*$ achieved by a pair of mixed strategies $(x^*, y^*) \in \Delta_M \times \Delta_N$ (a **Nash equilibrium**):
 
-$$v^* = \max_{x \in \Delta_M} \min_{y \in \Delta_N} x^\top U y = \min_{y \in \Delta_N} \max_{x \in \Delta_M} x^\top U y$$
+$$
+v^* = \max_{x \in \Delta_M} \min_{y \in \Delta_N} x^\top U y = \min_{y \in \Delta_N} \max_{x \in \Delta_M} x^\top U y
+$$
 
 where $\Delta_M = \{x \in \mathbb{R}_{\ge 0}^M : \sum_{i=1}^M x_i = 1\}$. At runtime, Team 1 samples its executed plan $p_i \sim x^*$. Because $x^*$ guarantees expected value at least $v^*$ against *any* column strategy $y \in \Delta_N$, the opponent cannot exploit Team 1 even with perfect knowledge of $x^*$.
 
@@ -23,19 +27,41 @@ Solving $U \in \mathbb{R}^{M \times N}$ via linear programming is unnecessary wh
 Initialize cumulative positive regrets $R_1^{(0)} = \mathbf{0} \in \mathbb{R}^M$, $R_2^{(0)} = \mathbf{0} \in \mathbb{R}^N$, and strategy sums $\bar{x}^{(0)} = \mathbf{0}$, $\bar{y}^{(0)} = \mathbf{0}$. At iteration $t = 1 \dots T$:
 
 1. **Row strategy from positive regrets:**
-   $$x^{(t)}_i = \begin{cases} \dfrac{R_{1,i}^{(t-1)}}{\sum_k R_{1,k}^{(t-1)}} & \text{if } \sum_k R_{1,k}^{(t-1)} > 0 \\ \dfrac{1}{M} & \text{otherwise} \end{cases}$$
+
+$$
+x^{(t)}_i = \begin{cases}
+\dfrac{R_{1,i}^{(t-1)}}{\sum_k R_{1,k}^{(t-1)}} & \text{if } \sum_k R_{1,k}^{(t-1)} > 0 \\
+\dfrac{1}{M} & \text{otherwise}
+\end{cases}
+$$
 
 2. **Column counterfactual value & regret update (alternating):**
-   $$u_2^{(t)} = -(x^{(t)})^\top U \in \mathbb{R}^N, \qquad \bar{u}_2^{(t)} = u_2^{(t)} \cdot y^{(t-1)}$$
-   $$R_2^{(t)} = \max\bigl(\mathbf{0},\; R_2^{(t-1)} + u_2^{(t)} - \bar{u}_2^{(t)} \mathbf{1}\bigr)$$
-   Compute $y^{(t)}$ from $R_2^{(t)}$ analogously to step 1.
+
+$$
+u_2^{(t)} = -(x^{(t)})^\top U \in \mathbb{R}^N, \qquad \bar{u}_2^{(t)} = u_2^{(t)} \cdot y^{(t-1)}
+$$
+
+$$
+R_2^{(t)} = \max\bigl(\mathbf{0},\; R_2^{(t-1)} + u_2^{(t)} - \bar{u}_2^{(t)} \mathbf{1}\bigr)
+$$
+
+Compute $y^{(t)}$ from $R_2^{(t)}$ analogously to step 1.
 
 3. **Row counterfactual value & regret update:**
-   $$u_1^{(t)} = U y^{(t)} \in \mathbb{R}^M, \qquad \bar{u}_1^{(t)} = (x^{(t)})^\top u_1^{(t)}$$
-   $$R_1^{(t)} = \max\bigl(\mathbf{0},\; R_1^{(t-1)} + u_1^{(t)} - \bar{u}_1^{(t)} \mathbf{1}\bigr)$$
+
+$$
+u_1^{(t)} = U y^{(t)} \in \mathbb{R}^M, \qquad \bar{u}_1^{(t)} = (x^{(t)})^\top u_1^{(t)}
+$$
+
+$$
+R_1^{(t)} = \max\bigl(\mathbf{0},\; R_1^{(t-1)} + u_1^{(t)} - \bar{u}_1^{(t)} \mathbf{1}\bigr)
+$$
 
 4. **Linear averaging:**
-   $$\bar{x}^{(t)} = \bar{x}^{(t-1)} + t \cdot x^{(t)}, \qquad \bar{y}^{(t)} = \bar{y}^{(t-1)} + t \cdot y^{(t)}$$
+
+$$
+\bar{x}^{(t)} = \bar{x}^{(t-1)} + t \cdot x^{(t)}, \qquad \bar{y}^{(t)} = \bar{y}^{(t-1)} + t \cdot y^{(t)}
+$$
 
 After $T$ iterations (typically $T = 80$ in GPU training and $T = 400$ in CPU search), the average strategy pair $(\hat{x}, \hat{y}) = (\bar{x}^{(T)}/\sum \bar{x}^{(T)},\; \bar{y}^{(T)}/\sum \bar{y}^{(T)})$ converges to an $\varepsilon$-Nash equilibrium at rate $O(1/T)$, and the equilibrium value is $v_{\text{eq}} = \hat{x}^\top U \hat{y}$.
 
@@ -70,7 +96,10 @@ For each cell $(i, j)$ producing state $s' = T(s, p_i, q_j)$:
 - **Turn-1 value:** $V_1(s') = \beta \cdot V_{\text{net}}(s') + (1 - \beta) \cdot V_{\text{nnue}}(s')$ (default $\beta = 0.55$).
 - **Turn-2 continuation (`SH_FLAG_AR_TURN2`, bit 0):** From $s'$, run greedy autoregressive inference of `ThorNet` for both teams to obtain continuation plans $(p_2^*, q_2^*)$, step the physics engine one more turn to $s'' = T(s', p_2^*, q_2^*)$, and evaluate $V_2(s'')$.
 - **Blended cell payoff:**
-  $$U^{(2)}_{i,j} = (1 - \gamma_{h2}) V_1(s') + \gamma_{h2} V_2(s''), \qquad \gamma_{h2} = 0.35$$
+
+$$
+U^{(2)}_{i,j} = (1 - \gamma_{h2}) V_1(s') + \gamma_{h2} V_2(s''), \qquad \gamma_{h2} = 0.35
+$$
 
 ### 3.4 Production Search Flags (`flags = 25`)
 Three algorithmic refinements in `super_hybrid.hpp` are controlled by a bitmask `flags`. Controlled 120-game ablations established that `flags = 25` (`1 | 8 | 16`) adds **+38 Elo** over the baseline `Super-Hybrid` search and is the production default in `agents/rl/thornet_agent.js`:
