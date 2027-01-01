@@ -1,8 +1,8 @@
 'use strict';
 
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
-const { BattleEngine, mulberry32 } = require('../engine/js/index.js');
-const { create_agent } = require('../agents/registry.js');
+const { BattleEngine, mulberry32 } = require('../../engine/js/index.js');
+const { create_agent } = require('../../agents/registry.js');
 
 function elo_diff_from_wr(wr) {
   const p = Math.min(0.995, Math.max(0.005, wr));

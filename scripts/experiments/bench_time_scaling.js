@@ -1,7 +1,7 @@
 'use strict';
 
-const { run_match } = require('../arena/match.js');
-const { create_agent } = require('../agents/registry.js');
+const { run_match } = require('../../arena/match.js');
+const { create_agent } = require('../../agents/registry.js');
 
 /**
  * Mede a curva de escalonamento de força (Winrate) vs Tempo de Pensamento (50ms -> 1000ms)

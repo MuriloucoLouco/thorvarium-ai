@@ -8,21 +8,21 @@
  */
 
 const { performance } = require('node:perf_hooks');
-const { BattleEngine, mulberry32, generate_scenario } = require('../engine/js/index.js');
+const { BattleEngine, mulberry32, generate_scenario } = require('../../engine/js/index.js');
 const {
   alphastar_forward_native,
   v7_forward_native,
   run_super_hybrid_alphastar_native,
   run_super_hybrid_v7_native,
   v7_sample_k_native,
-} = require('../engine/native/index.js');
-const { load_alphastar_net, decode_alphastar_plan } = require('../agents/rl/alphastar_net.js');
-const { load_v7_net, DEFAULT_V7_JSON_PATH, DEFAULT_V7_BC_JSON_PATH } = require('../agents/rl/thornet_v7_agent.js');
-const { create_agent, load_evolved_weights } = require('../agents/registry.js');
-const { generate_candidates } = require('../agents/search/tactical_eval.js');
-const { generate_surgical_tactical_seeds } = require('../agents/search/surgical_seeds.js');
-const { CompactMLP } = require('../agents/hybrid/nn_core.js');
-const { DEFAULT_NNUE_V7_MODEL_PATH } = require('../agents/hybrid/nnue_v7_distill.js');
+} = require('../../engine/native/index.js');
+const { load_alphastar_net, decode_alphastar_plan } = require('../../agents/rl/alphastar_net.js');
+const { load_v7_net, DEFAULT_V7_JSON_PATH, DEFAULT_V7_BC_JSON_PATH } = require('../../agents/rl/thornet_v7_agent.js');
+const { create_agent, load_evolved_weights } = require('../../agents/registry.js');
+const { generate_candidates } = require('../../agents/search/tactical_eval.js');
+const { generate_surgical_tactical_seeds } = require('../../agents/search/surgical_seeds.js');
+const { CompactMLP } = require('../../agents/hybrid/nn_core.js');
+const { DEFAULT_NNUE_V7_MODEL_PATH } = require('../../agents/hybrid/nnue_v7_distill.js');
 const fs = require('node:fs');
 
 function main() {

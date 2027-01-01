@@ -14,10 +14,10 @@
 const os = require('node:os');
 const path = require('node:path');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
-const { BattleEngine, mulberry32, generate_scenario } = require('../engine/js/index.js');
-const { create_agent } = require('../agents/registry.js');
+const { BattleEngine, mulberry32, generate_scenario } = require('../../engine/js/index.js');
+const { create_agent } = require('../../agents/registry.js');
 
-const ROOT_DIR = path.join(__dirname, '..');
+const ROOT_DIR = path.join(__dirname, '..', '..');
 const DEFAULT_V6_PATH = path.join(ROOT_DIR, 'models', 'alphazero_v6.json');
 
 function parse_args(argv) {

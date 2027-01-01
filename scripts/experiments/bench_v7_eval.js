@@ -15,10 +15,10 @@ const os = require('node:os');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
-const { BattleEngine, mulberry32, generate_scenario } = require('../engine/js/index.js');
-const { create_agent } = require('../agents/registry.js');
+const { BattleEngine, mulberry32, generate_scenario } = require('../../engine/js/index.js');
+const { create_agent } = require('../../agents/registry.js');
 
-const ROOT_DIR = path.join(__dirname, '..');
+const ROOT_DIR = path.join(__dirname, '..', '..');
 const DEFAULT_V7_PATH = path.join(ROOT_DIR, 'models', 'thornet_v7.json');
 const DEFAULT_V7_BC_PATH = path.join(ROOT_DIR, 'models', 'thornet_v7_bc.json');
 

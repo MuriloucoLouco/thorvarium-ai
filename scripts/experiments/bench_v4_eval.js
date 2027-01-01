@@ -18,11 +18,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
-const { BattleEngine, mulberry32, generate_scenario } = require('../engine/js/index.js');
-const { create_agent } = require('../agents/registry.js');
-const { compute_ratings } = require('../arena/rating.js');
+const { BattleEngine, mulberry32, generate_scenario } = require('../../engine/js/index.js');
+const { create_agent } = require('../../agents/registry.js');
+const { compute_ratings } = require('../../arena/rating.js');
 
-const ROOT_DIR = path.join(__dirname, '..');
+const ROOT_DIR = path.join(__dirname, '..', '..');
 const DEFAULT_V4_PATH = path.join(ROOT_DIR, 'models', 'alphastar_v4.json');
 const DEFAULT_V3_PATH = path.join(ROOT_DIR, 'models', 'alphastar_v3.json');
 

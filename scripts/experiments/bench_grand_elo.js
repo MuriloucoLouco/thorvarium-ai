@@ -2,10 +2,10 @@
 
 const path = require('node:path');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
-const { BattleEngine, mulberry32 } = require('../engine/js/index.js');
-const { create_agent } = require('../agents/registry.js');
-const { compute_ratings } = require('../arena/rating.js');
-const { format_markdown_report } = require('../arena/tournament.js');
+const { BattleEngine, mulberry32 } = require('../../engine/js/index.js');
+const { create_agent } = require('../../agents/registry.js');
+const { compute_ratings } = require('../../arena/rating.js');
+const { format_markdown_report } = require('../../arena/tournament.js');
 
 const ROSTER = [
   { id: 'alphastar-deep-2000ms', agent: 'alphastar-deep', budget: 2000, threads: 4 },

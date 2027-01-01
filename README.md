@@ -1,111 +1,96 @@
 # thorvarium-ai
 
-Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2** — focado em maximizar Elo (sem dataset humano prévio) com engine nativa **C++17 (N-API + OpenMP + AVX2)**, simulador **100% CUDA GPU (`2,37M turnos/s`)**, busca contínua **Double Oracle RHEA-Nash / Super-Hybrid**, avaliadores neurais **NNUE v2–v8** e Transformers autoregressivos **AlphaStar v5 / AlphaZero v6 / ThorNet-v7 & v8** (`gpu_pack/`).
+Laboratório aberto de Inteligência Artificial para **Thorvarium 2** — um jogo tático 3v3 de **movimentos simultâneos**, **espaço contínuo** `(x, y, mira, arma)` e **física determinística em 24 sub-frames** (projéteis, asteroides, buraco negro, EMP, escudo e invisibilidade).
 
-> **Campeão atual:** **`thornet-v7-h2` (`~2723–2760 Elo` @ 500 ms, Glicko-2 `2786 ± 118` na escada unificada de 924 partidas ancorada em `legacy-dificil = 1000`)** — motor C++17 AVX2 de **`0,31 ms/eval` (`220k` params)** + `NashCounter + CoordPolish` (`flags=25`). Veja a escada completa em [results/bench_v7_ladder.md](results/bench_v7_ladder.md).
+O projeto vai do simulador bit-exato em **JavaScript / C++17 (AVX2 + OpenMP) / CUDA GPU (`2,37M turnos/s`)** até busca de **Equilíbrio de Nash (Super-Hybrid + CFR+)** e **Entity Transformers autoregressivos (`ThorNet-v7` / `v8`)**, alcançando **`~2760 Elo`** em `500 ms` na CPU (âncora `legacy-dificil = 1000`).
 
-## Agentes ativos
+---
 
-| Agente | Papel | Paradigma / Observação |
-| :--- | :--- | :--- |
-| `random` | Piso de referência | Movimentos e armas aleatórios |
-| `legacy-facil` / `medio` / `dificil` | Régua fixa | Bots oficiais do servidor (`legacy-dificil` ancorado em **1000 Elo**) |
-| `hardcore` | Bot leve de produção (`~3 ms`, JS puro) | Frotas ágeis + mini-lookahead `4×2` legível em JS puro (sem dependências pesadas; 100% vs `legacy-dificil`) |
-| `evolved-nash` | Referência rápida (~5–40 ms) | Matriz `12×10` avaliada em C++17 com pesos e loadouts evoluídos + Equilíbrio de Nash |
-| `rhea-do-native` | S-Tier C++17 (OpenMP) | Double Oracle RHEA-Nash em C++17 (co-evolução contínua + Equilíbrio de Nash) |
-| `nnue-v2-native` | Neural Híbrido v2 | Rede neural `44→64→32→1` (`models/nnue_v2.json`, 37 KB) inline em C++17 `-O3` + Double Oracle |
-| `nnue-v3-native` / `nnue-v3-h2` | Neural Híbrido v3 (80 features) | Rede neural `80→96→48→1` (`models/nnue_v3.json`, ~90 KB) treinada contra frotas evoluídas e counter `3× Model 5` |
-| `nnue-v4-native` | Neural Híbrido v4 (Destilado v2) | Rede `80→128→64→1` (`models/nnue_v4.json`, 18,7k params) destilada da AlphaStar v2 (`58,3%` vs `nnue-v3`) |
-| `nnue-v5-native` | Neural Híbrido v5 (Destilado v3) | Rede `80→128→64→1` (`models/nnue_v5.json`, 63,9k estados nos 3 cenários) destilada da AlphaStar v3 (`61,7%`, ~`+83 Elo` vs `nnue-v4`) |
-| `nnue-v6-native` | Neural Híbrido v6 (Expert Iteration `v3/v4`) | Rede `80→128→64→1` (`models/nnue_v6.json`, 43,8k amostras) — `63,7%` (`+98 Elo`) sobre `nnue-v5` |
-| `nnue-v7-native` | **Neural Híbrido v7 (Destilado `v5`, padrão no Stage 1)** | Rede rápida `80→128→64→1` (`models/nnue_v7.json`, 52,9k amostras do `v5`, `val_mse=0,0910`, `sign_acc=80,9%`) — **`+44 Elo @ 100 ms` / `+55 Elo @ 500 ms`** dentro do `alphastar-h2 (v5)` |
-| `alphazero-native` / `policy-pure` | Deep Learning Supervisionado (CPU) | Policy Network v3 (32 bins polares + mira target-relative) como *prior* no Double Oracle |
-| `alphastar-pure` | **Transformer GPU Puro `v5` (`~0,9 ms` C++)** | `ThorvariumAlphaStarNet v5` (880k params, `3,35 MB`, `42,11M` steps + Expert Iteration + Coord + KataGo Aux + R-NaD) — **`93,3%` (`+458 Elo`)** vs `v3-pure` e **`81,3%` (`+255 Elo`)** vs `nnue-v6-100ms`! |
-| `alphastar-search` | **Híbrido H=1 (`1633 Elo` / `1788 Glicko-2`)** | `ThorvariumAlphaStarNet` (9 modos de mira preditiva) + busca exata C++17 Double Oracle + NNUE |
-| `alphastar-h2` | **Campeão Rápido `v5 + NNUE v7`** | Transformer C++17 **`v5` autoregressivo** + **`NNUE v7`** (`+48 Elo`) + **Batch Duplo AVX2 2×4 FMA** + **CFR+/RM+** + **Calibração `H=1→H=2`** (`+55` a `+61 Elo @ 100 ms` / `+89 Elo @ 500 ms` sobre `v3`) |
-| `alphastar-deep` | **Campeão Deep Think `v5 + NNUE v7` (`2s` / `5s H=3`)** | Escalonamento *anytime* (`79,7%` `2s vs 500ms`, `62,5%` `5s H=3 vs 2s`, `81,3%` `5s H=3 vs 500ms`), **`H=3` seletivo no suporte Mini-Nash** e **Endgame `H=4`** |
-| `sm-mcts-v6` | **Árvore Crescente GT-CFR / SM-MCTS (C++17)** | Árvore simultânea de profundidade variável (`H=2..8`), Equilíbrio Exato CFR+ por nó, calibração de horizonte e paralelização na raiz (`engine/native/sm_mcts.hpp`) |
-| `super-hybrid-v6` | **Campeão CPU (`~2557–2589 Elo @ 500 ms`)** | Motor `resolve_turn` C++17 **`5,85×` mais rápido** (`5,31×` física + `1,10×` AVX2 FMA/Padé `fast_tanh`, `~55k` simulações/turno em `500 ms`, `+189 ± 56 Elo` em 200g; `h2_weight=0` validado com **`+32 ± 34 Elo`** em 400g) + seleção CFR+ Nash-support + sementes táticas + polimento local por nave + `NNUE v7` (suporte nativo a `116` features e `FastRolloutPolicy` AVX2) |
-| `alphazero-v6-pure` / `qsearch` / `super` / `dual` | **Runtime C++17 AVX2 `AlphaZero v6` (`ThorvariumV6Net`)** | Motor nativo `V6NetCPP` (`engine/native/v6_net_cpp.hpp`) com Pre-RMSNorm + SwiGLU + HL-Gauss 51 bins + Coordenação AR + Crítico Bilinear `Q(s,a1,a2)` (paridade `< 1e-4` vs PyTorch). Em `500 ms`, `V6Net` 64-bin perdeu `-61` a `-94 Elo` para busca contínua; preservado como referência experimental. Caminho via `THORVARIUM_V6_MODEL`. |
-| `thornet-v7-pure` / `v7-bc-pure` | **Transformer Multimodal AR Puro `v7` (`0,31 ms`, `2062 Elo`)** | `ThorNet-v7` (`220k` params, `859 KB`, `12×24` tokens, movimento polar multimodal 33 bins + alvo relativo 3-way + lead 9 + arma 2, coordenação AR `Ship 0→1→2`, `22,1M` steps CUDA) — **`+81 Elo` (`61,5%` em 96g) sobre `v5-pure` com 4× menos parâmetros!** |
-| `thornet-v7-h2` | **Novo Campeão Geral (`~2723–2760 Elo @ 500 ms`)** | Motor nativo unificado `V7NetCPP` (`engine/native/v7_net_cpp.hpp`, AVX2 `forward_state_pair` em lote, `0,31 ms/eval`, `~3.200 evals/s`) + busca Super-Hybrid H=2 + `NashCounter + CoordPolish` (`flags=25`, **`+38 Elo`** verificado em 120g). Escala **`+338 Elo`** de `100 → 500 ms` e suporta também modelos `ThorNet-v8` (`HL-Gauss 51 bins` + geometria AABB `half_w/half_h`, `models/thornet_v8_fast.json`, forte em `C2: 60%` vs `v7`). |
+## Principais Resultados (Escada Unificada — 924 Partidas Espelhadas)
 
-*(Abordagens que atingiram teto claro de Elo ou foram estritamente dominadas — `sm-mcts`, `neuro-es`, `nash-matrix`, `rhea`/`rhea-nash` JS e `nnue` v1 — ficam preservadas em [agents/archive/README.md](agents/archive/README.md). O diário cronológico está em [docs/AI_DEVLOG.md](docs/AI_DEVLOG.md) e o caderno completo de pesquisa, ablações positivas/negativas e lições aprendidas está em [docs/RESEARCH_AND_ABLATIONS.md](docs/RESEARCH_AND_ABLATIONS.md).)*
+Todos os ratings abaixo usam **Bradley-Terry MLE + Glicko-2 (±2RD)** nos 3 cenários (Aberto, Asteroides, Buraco Negro), ancorados no bot oficial `legacy-dificil = 1000` ([ver tabela completa](results/bench_v7_ladder.md)):
 
-## Como usar
+| Agente | Arquitetura / Método | Latência Rede | Elo | Glicko-2 (±2RD) |
+| :--- | :--- | :---: | ---: | ---: |
+| **`thornet-v7-h2` (`500 ms`, `flags=25`)** | **Campeão atual:** `ThorNet-v7 (220k)` + Super-Hybrid Nash + `NashCounter/CoordPolish` | `0,31 ms` | **~2760** | — |
+| `v7-500ms` *(base `flags=1`)* | `ThorNet-v7 (220k)` + busca C++17 H=2 (`+338 Elo` de `100 → 500 ms`) | `0,31 ms` | **2723** | 2786 ± 118 |
+| `v5-500ms` | Ex-campeão: `AlphaStar v5 (880k)` + `NNUE v7` | `0,96 ms` | **2675** | 2705 ± 118 |
+| `v7-100ms` | `ThorNet-v7 (220k)` com orçamento rápido de `100 ms/turno` | `0,31 ms` | **2432** | 2447 ± 96 |
+| **`v7-pure`** *(sem busca!)* | `ThorNet-v7 (220k)` puro em C++17 AVX2 (`+81 Elo` vs `v5-pure` com 4× menos params) | `0,31 ms` | **2062** | 2062 ± 66 |
+| `v5-pure` *(sem busca)* | `AlphaStar v5 (880k)` (`42,1M` steps + Expert Iteration) | `0,96 ms` | **2014** | 2034 ± 62 |
+| `nnue-v6-100ms` | Busca Double Oracle + NNUE `80→128→64→1` (`~5 µs`) | `0,005 ms` | **1807** | 1809 ± 106 |
+| `hardcore` | Bot leve em JS puro (`~8 ms/turno`) | — | **1550** | 1477 ± 102 |
+| `legacy-dificil` | Bot oficial do servidor (âncora fixa) | — | **1000** | 814 ± 260 |
 
-```bash
-npm install
+---
 
-# Compilar engine nativa C++17 + OpenMP para Node.js (acelera 14×–30×; fallback em JS)
-npm run build:native
+## Como o Sistema Funciona (Resumo)
 
-# Compilar biblioteca compartilhada C++17 + OpenMP para Python (~98.000 steps/s via ctypes)
-npm run build:py-native
-
-# Rodar suíte de testes (inclui teste diferencial bit-a-bit C++ vs JS)
-npm test
-
-# Benchmarks de engine e escalonamento por tempo de pensamento
-npm run bench
-npm run bench:scaling
-node scripts/bench_alphastar_scaling.js
-node scripts/bench_grand_elo.js 3
-node scripts/bench_deep_ladder.js
-npm run bench:v3 -- --v3 models/alphastar_v3.json
-npm run bench:v4 -- --v4 models/alphastar_v4.json --v3 models/alphastar_v3.json
-
-# Treinamentos paralelos em CPU multi-core (exportam modelos leves em models/)
-npm run train:es -- --gens 6 --pop 16 --pairs 2
-npm run train:loadouts -- --gens 6 --pop 18 --workers 16
-node agents/evolution/solve_nash_loadouts.js
-npm run train:nnue:v2 -- --iters 2 --games 400 --epochs 30
-npm run train:nnue:v3 -- --iters 2 --games 400 --epochs 32
-node agents/hybrid/nnue_v4_distill.js
-node agents/hybrid/nnue_v5_distill.js
-node agents/hybrid/nnue_v6_distill.js
-npm run distill:hardcore
-
-# Deep Learning / RL (Python + PyTorch em .venv; GPU-ready via CUDA/CPU + Expert Iteration)
-npm run collect:policy -- 400 35
-npm run collect:expert
-npm run train:policy -- --epochs 45
-npm run preflight:gpu
-npm run train:gpu -- --minutes 180 --num-envs 64 --rollout-steps 64 --threads 8 --resume --out models/alphastar_v4.pt
-PYTHONPATH=. .venv/bin/python agents/rl/export_alphastar.py models/alphastar_v4.pt
-
-# AlphaZero v6 (Sampled Nash Search H=2 seletivo no Self-Play + HL-Gauss + Destilação GPU -> CPU)
-npm run preflight:v6
-npm run train:v6 -- --preset small --minutes 180 --num-envs 64 --threads 8 --h2-top 4 --resume --out models/alphazero_v6.pt
-PYTHONPATH=. .venv/bin/python gpu_pack/distill_v6_fast.py --teacher models/alphazero_v6.pt --out models/alphazero_v6_fast.pt
-PYTHONPATH=. .venv/bin/python scripts/verify_v6_parity.py models/alphazero_v6.pt
-node scripts/bench_v6_eval.js --v6 models/alphazero_v6.json --suite pure --pairs 60 --workers 8 --threads 1
-# Cloud GPU via Modal ($30/mês grátis no plano Starter):
-# modal run gpu_pack/modal_train_v6.py --mode bench
-# modal run --detach gpu_pack/modal_train_v6.py --mode phase1
-
-# ThorNet-v7 & ThorNet-v8 (Multimodal AR Entity Transformer + HL-Gauss 51 bins + CUDA 100% GPU)
-PYTHONPATH=gpu_pack:. .venv/bin/python gpu_pack/train_thornet_v8.py --smoke-cpu
-PYTHONPATH=. .venv/bin/python scripts/verify_v7_parity.py models/thornet_v7.json
-PYTHONPATH=gpu_pack:. .venv/bin/python scripts/verify_v8_parity.py
-node scripts/bench_v7_ladder.js --workers 4 --threads 1 --save results/bench_v7_ladder.md
-node scripts/tactical_scenarios_lab.js
-node scripts/autopsy_v7_tactics.js
-node scripts/bench_arsenal_matrix.js
-# Telemetria e análise offline pós-treino Modal:
-# .venv/bin/modal run gpu_pack/modal_train_v8.py --preset fast --minutes 25 --k-cands 4 --m-cands 4 --h2-top 4
-# PYTHONPATH=. .venv/bin/python scripts/analyze_v8_run.py results/v8_telemetry --bench-snapshots
-
-# Torneio round-robin paralelo com partidas espelhadas (Elo + Glicko-2 + Nash Matrix)
-npm run tournament -- --pairs 6 --budget 50
-
-# Avaliação de Liga PSRO (Meta-Nash, winrate esperada vs equilíbrio e ciclos intransitivos)
-npm run psro -- --pairs 4 --budget 50
+```mermaid
+flowchart LR
+    A["Física Bit-Exata\nC++17 (~50k turnos/s)\nCUDA (~2,37M turnos/s)"] --> B["Stage 1: Evolução Contínua\nNNUE v7 (~5 µs)\n+ NashCounter + CoordPolish"]
+    B --> C["Stage 2: Matriz K×M\nThorNet-v7 AVX2 (0,31 ms)\n+ Refinamento H=2"]
+    C --> D["Equilíbrio de Nash (CFR+)\nEstratégia mista final"]
 ```
 
-*(Instruções detalhadas para treino em GPU NVIDIA CUDA em [gpu_pack/README_GPU.md](gpu_pack/README_GPU.md).)*
+- **Por que não usar Alpha-Beta ou MCTS padrão?** Porque as jogadas são **simultâneas** e **contínuas** para 3 naves. A solução ótima é uma estratégia mista (**Equilíbrio de Nash**) e uma política **multimodal autoregressiva** que evita *mode-averaging* e coordena as 3 naves juntas.
+- **Quer entender cada termo técnico (`NNUE`, `CFR+`, `Double Oracle`, `HL-Gauss`, `AR`, `.json`+`.bin`)?** Leia a documentação estruturada:
+  - **[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)** — Como o motor, a busca e as redes se conectam + **Glossário em português claro**.
+  - **[docs/MODELS.md](docs/MODELS.md)** — Explicação do formato `.json`+`.bin` e de cada família de modelo (`ThorNet-v7`, `v8.1`, `AlphaStar v5`, `NNUE`).
+  - **[docs/RESEARCH_SUMMARY.md](docs/RESEARCH_SUMMARY.md)** — Resumo científico do que funcionou, do que falhou em ablação A/B e por quê.
 
-## Protocolo TPI & Ponte FFDK (TCP e WebSocket `wss://`)
+---
 
-- **TPI (JSON-Lines):** agentes externos em Python, Rust, C++, Go ou Node.js competem via `stdin`/`stdout` (`protocol/tpi_schema.json`, `protocol/tpi_runner.js`).
-- **Ponte FFDK:** conecta qualquer agente do laboratório diretamente a um servidor Thorvarium real via TCP ou WebSocket (`wss://.../ws`) com controle de threads OpenMP (`protocol/ffdk_bridge.js --agent nnue-v3-native --budget 150 --threads 4`).
+## Quickstart
+
+```bash
+# 1. Instalar dependências Node.js
+npm install
+
+# 2. Compilar o motor nativo C++17 + OpenMP + AVX2 (obrigatório para velocidade máxima)
+npm run build:native
+
+# 3. Rodar a suíte de testes (paridade bit-a-bit JS x C++, Nash, V6NetCPP e V7NetCPP)
+node --test --test-concurrency=1 tests/*.test.js
+
+# 4. Rodar a bateria rápida de 8 cenários táticos pré-fabricados (puzzles)
+node scripts/tactical_scenarios_lab.js
+
+# 5. Rodar a escada completa de Elo + Glicko-2 (ou um torneio rápido)
+node scripts/bench_v7_ladder.js --workers 4 --threads 1 --save results/bench_v7_ladder.md
+```
+
+### Treino em GPU (CUDA / Modal) e Datasets
+- Os datasets binários de *Expert Iteration* (`v8_expert_dataset.bin`, `v7_warmstart_e1.bin`, `expert_search_buffer.npz`) e a telemetria completa do `ThorNet-v8.1` (`metrics_v8.csv`, `eval_probe_samples.npz`) estão disponíveis na **[Release `v8.1-datasets`](https://github.com/MuriloucoLouco/thorvarium-ai/releases/tag/v8.1-datasets)**.
+- Instruções de treino e telemetria em GPU em [gpu_pack/README.md](gpu_pack/README.md).
+
+---
+
+## Estrutura do Repositório
+
+```text
+thorvarium-ai/
+├── engine/
+│   ├── js/                 # Simulador de referência em JavaScript
+│   └── native/             # Motor C++17 AVX2/OpenMP (física + V7NetCPP + Super-Hybrid Nash)
+├── agents/                 # Registro de agentes, busca tática, NNUEs e wrappers RL
+├── models/                 # Pesos treinados (.json + .bin) — veja models/README.md
+├── gpu_pack/               # Simulador CUDA GPU + treinadores ThorNet-v7/v8 e Modal — veja gpu_pack/README.md
+├── arena/                  # Runner paralelo de torneios, Elo/Glicko-2 e Liga PSRO
+├── protocol/               # Protocolo externo TPI (JSONL) e ponte FFDK (TCP/WebSocket)
+├── scripts/                # Benchmarks, puzzles, autópsia e paridade — veja scripts/README.md
+│   └── experiments/        # Scripts de experimentos e ablações históricas (preservados)
+├── results/                # Relatórios oficiais de benchmarks em Markdown
+├── tests/                  # Testes unitários e diferenciais (16/16 passando)
+└── docs/
+    ├── ARCHITECTURE.md     # Arquitetura detalhada + Glossário de termos técnicos
+    ├── MODELS.md           # Guia de modelos e formato .json + .bin
+    ├── RESEARCH_SUMMARY.md # Síntese de ablações positivas e negativas
+    └── archive/            # Diários cronológicos completos (AI_DEVLOG e RESEARCH_AND_ABLATIONS)
+```
+
+---
+
+## Licença
+
+[GPL-3.0-or-later](LICENSE)

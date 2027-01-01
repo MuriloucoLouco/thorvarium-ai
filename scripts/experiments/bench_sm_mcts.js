@@ -12,8 +12,8 @@
 const os = require('node:os');
 const path = require('node:path');
 const { Worker, isMainThread, parentPort, workerData } = require('node:worker_threads');
-const { BattleEngine, mulberry32, generate_scenario } = require('../engine/js/index.js');
-const { create_agent } = require('../agents/registry.js');
+const { BattleEngine, mulberry32, generate_scenario } = require('../../engine/js/index.js');
+const { create_agent } = require('../../agents/registry.js');
 
 function parse_args(argv) {
   const opts = {
