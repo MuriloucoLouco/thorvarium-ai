@@ -92,37 +92,158 @@ class CudaVecThorvariumEnv:
         )
         return obs_own2, obs_opp2, rew2, done2
 
+    def get_features_116_gpu(self):
+        """Returns (feat_own [N, 116], feat_opp [N, 116]) float32 CUDA tensors."""
+        return self.ext.cuda_vec_get_features_116(self.handle)
+
     def rollout_continuous_gpu(
         self,
         own_t1: torch.Tensor,
         opp_t1: torch.Tensor,
         policy_w: torch.Tensor,
         horizon: int = 5,
-        gamma: float = 0.97,
+        gamma: float = 0.99,
+        shaping_weight: float = 0.0,
     ):
         """
         Fused H=1..8 multi-turn continuous rollout 100% inside a single CUDA kernel!
-        own_t1, opp_t1: [N, P, 15] float32 CUDA tensors (3 ships x [dx_n, dy_n, aim_x_n, aim_y_n, w_logit])
-        policy_w: [6159] float32 CUDA tensor (FastRolloutPolicy 80->64->15 loaded into Shared Memory!)
-        Returns: feat_own [N, P, 80], feat_opp [N, P, 80], ret [N, P], done [N, P], depth [N, P]
+        own_t1, opp_t1: [N, P, 24] float32 CUDA tensors (3 ships x [dx, dy, tgt0, tgt1, tgt2, lx, ly, w_logit])
+        policy_w: [9048] float32 CUDA tensor (FastRolloutPolicy 116->64->24 loaded into Shared Memory!)
+        Returns: feat_own [N, P, 116], feat_opp [N, P, 116], ret [N, P], done [N, P], depth [N, P]
         """
         N = self.num_envs
         P = int(own_t1.shape[1])
         return self.ext.cuda_vec_rollout_continuous(
             self.handle,
-            own_t1.reshape(N, P, 15),
-            opp_t1.reshape(N, P, 15),
+            own_t1.reshape(N, P, 24),
+            opp_t1.reshape(N, P, 24),
             policy_w.reshape(-1),
             int(horizon),
             float(gamma),
+            float(shaping_weight),
         )
 
-    def step_continuous_gpu(self, own_act: torch.Tensor, opp_act: torch.Tensor, next_seed: int = 1000):
+    def step_continuous_gpu(
+        self,
+        own_act: torch.Tensor,
+        opp_act: torch.Tensor,
+        shaping_weight: float = 0.0,
+        next_seed: int = 1000,
+    ):
         return self.ext.cuda_vec_step_continuous(
             self.handle,
-            own_act.reshape(self.num_envs, 15),
-            opp_act.reshape(self.num_envs, 15),
+            own_act.reshape(self.num_envs, 24),
+            opp_act.reshape(self.num_envs, 24),
+            float(shaping_weight),
             int(next_seed) & 0xFFFFFFFF,
+        )
+
+    # --- ThorNet-v7 (12x24 entities + 33/3/9/2 multimodal autoregressive actions) ---
+    def get_obs_v7_gpu(self):
+        return self.ext.cuda_vec_get_obs_v7(self.handle)
+
+    def step_v7_selfplay_gpu(
+        self,
+        own_act: torch.Tensor,
+        opp_act: torch.Tensor,
+        shaping_weight: float = 0.0,
+        next_seed: int = 1000,
+    ):
+        return self.ext.cuda_vec_step_v7_selfplay(
+            self.handle,
+            own_act.reshape(self.num_envs, 12),
+            opp_act.reshape(self.num_envs, 12),
+            float(shaping_weight),
+            int(next_seed) & 0xFFFFFFFF,
+        )
+
+    def eval_pairs_v7_gpu(
+        self,
+        own_act_k: torch.Tensor,
+        opp_act_m: torch.Tensor,
+        shaping_weight: float = 0.0,
+    ):
+        N = self.num_envs
+        K = int(own_act_k.shape[1])
+        M = int(opp_act_m.shape[1])
+        return self.ext.cuda_vec_eval_pairs_v7(
+            self.handle,
+            own_act_k.reshape(N, K, 12),
+            opp_act_m.reshape(N, M, 12),
+            float(shaping_weight),
+        )
+
+    def eval_pairs_v7_h2_gpu(
+        self,
+        own_t1: torch.Tensor,
+        opp_t1: torch.Tensor,
+        own_t2: torch.Tensor,
+        opp_t2: torch.Tensor,
+        shaping_weight: float = 0.0,
+    ):
+        N = self.num_envs
+        P = int(own_t1.shape[1])
+        return self.ext.cuda_vec_eval_pairs_v7_h2(
+            self.handle,
+            own_t1.reshape(N, P, 12),
+            opp_t1.reshape(N, P, 12),
+            own_t2.reshape(N, P, 12),
+            opp_t2.reshape(N, P, 12),
+            float(shaping_weight),
+        )
+
+    # --- ThorNet-v8 (12x24 entities WITH obstacle AABB half-extents + HL-Gauss) ---
+    def get_obs_v8_gpu(self):
+        return self.ext.cuda_vec_get_obs_v8(self.handle)
+
+    def step_v8_selfplay_gpu(
+        self,
+        own_act: torch.Tensor,
+        opp_act: torch.Tensor,
+        shaping_weight: float = 0.0,
+        next_seed: int = 1000,
+    ):
+        return self.ext.cuda_vec_step_v8_selfplay(
+            self.handle,
+            own_act.reshape(self.num_envs, 12),
+            opp_act.reshape(self.num_envs, 12),
+            float(shaping_weight),
+            int(next_seed) & 0xFFFFFFFF,
+        )
+
+    def eval_pairs_v8_gpu(
+        self,
+        own_act_k: torch.Tensor,
+        opp_act_m: torch.Tensor,
+        shaping_weight: float = 0.0,
+    ):
+        N = self.num_envs
+        K = int(own_act_k.shape[1])
+        M = int(opp_act_m.shape[1])
+        return self.ext.cuda_vec_eval_pairs_v8(
+            self.handle,
+            own_act_k.reshape(N, K, 12),
+            opp_act_m.reshape(N, M, 12),
+            float(shaping_weight),
+        )
+
+    def eval_pairs_v8_h2_gpu(
+        self,
+        own_t1: torch.Tensor,
+        opp_t1: torch.Tensor,
+        own_t2: torch.Tensor,
+        opp_t2: torch.Tensor,
+        shaping_weight: float = 0.0,
+    ):
+        N = self.num_envs
+        P = int(own_t1.shape[1])
+        return self.ext.cuda_vec_eval_pairs_v8_h2(
+            self.handle,
+            own_t1.reshape(N, P, 12),
+            opp_t1.reshape(N, P, 12),
+            own_t2.reshape(N, P, 12),
+            opp_t2.reshape(N, P, 12),
+            float(shaping_weight),
         )
 
     # --- Drop-in numpy-compatible wrappers ---

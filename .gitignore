@@ -1,6 +1,7 @@
 node_modules/
 replays/
-results/
+results/*
+!results/*.md
 *.log
 *.node
 *.so
@@ -8,7 +9,12 @@ results/
 *.pt
 gpu_pack/training_metrics.csv
 gpu_pack/v6_metrics.csv
+gpu_pack/v7_warmstart_e1.bin
+gpu_pack/v8_expert_dataset.bin
+gpu_pack/expert_search_buffer.npz
 v6_weights/
+v6_weights_cuda8h/
+out_thornet_v*/
 .DS_Store
 __pycache__/
 .venv/

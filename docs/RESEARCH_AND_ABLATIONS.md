@@ -257,3 +257,67 @@ Preparamos e validamos integralmente o pacote **`gpu_pack v5`** (testado em `--r
 - **Ablações neutras (mantidas *opt-in*, `NNUE v7` preservada como padrão):**
   - `WIDE_500 (pop=44, opp=16, top_k=10)`: `101W–11D–88L` (`53,3%`, `+23 ± 49` em 200g).
   - `Geometry-NNUE v8` (`96` features com raycast real de asteroide + Buraco Negro + alvos `v6.5b + v5 + z`): `94W–19D–87L` (`51,7%`, `+12 ± 48` em 200g; forte em `C0 57,4%` e `C1 57,6%`, mas `40,2%` em `C2`).
+
+---
+
+## 8. Física 100% CUDA GPU, Fim da Grade 64-bin, Limite de Políticas Unimodais e Estudo Estatístico Real
+
+### 8.1 Resultados Verificados (`200–400` jogos espelhados `@ 500 ms`)
+- **AVX2 FMA + Padé `fast_tanh` no `NnueNet` (`thorvarium_native.cpp`):** `+9,2%–10,2%` extras de simulações/turno (`~5,85×` acumulado na CPU).
+- **`E1: h2_weight = 0` (remover Turno 2 discreto `v5` em `500 ms`):** **`207W–23D–170L` (`54,6%`, `+32 ± 34 Elo`, `p = 0,032`)** em **400 jogos inéditos** (`C0:55% C1:53% C2:57%`).
+- **Encerramento da linha `V6Net` 64-bin (`8h` Kaggle T4 CUDA, `220M` search_evals):** venceu `v5-pure` pura (`+24` a `+28 Elo`), mas perdeu em `500 ms`: `v6-super` **`-72` a `-94 Elo`**, `v6-dual` **`-61 ± 49 Elo`**.
+- **Experimentos `H = 4` contínuo heurístico (`E2`) e Mini-Nash contínuo `4×4` (`E3`):** empataram com `E1` (`+0 ± 48` e `-5 ± 48 Elo`), ambos fortes em `C1` (`56–58%`) mas fracos em `C0/C2` (`43–48%`).
+- **Piloto `Phase 4A` na Modal `L40S` (`30 min`, `~$1,00`, `2,32 bilhões` de turnos CUDA em `H = 5`, `116` features, `shaping = 0,0`, `gamma = 0,99`):**
+  - `DeepValueNet H=5 (116 feat)` sozinha vs `E1`: `93W–19D–88L` (`+9 ± 48 Elo`, `C1: 54%`).
+  - `Phase 4A FULL` (`FastRolloutPolicy AVX2 + DeepValueNet` em `H=5`) vs `E1`: `91W–24D–85L` (`+10 ± 48 Elo`, `C0: 56%`).
+- **`DeepVal-E1-116` (`42.620` estados reais de `E1`, `$0` CPU):** recorde absoluto de calibração (**`C0: 72,3%`, `C1: 79,2%` (+23,3% vs `v7`), `C2: 85,2%`, `Turnos 1–3: 68,1%` (+20,5% vs `v7`), `Turnos 8+: 86,7%`**), mas em `H=1 @ 500 ms` empatou (`85W–22D–93L`, `-14 ± 49 Elo`, `C1: 56%`, `C0: 46%`, `C2: 42%`) porque rodar `144` raycasts/folha no Stage 1 reduziu o throughput em `C0/C2`.
+
+### 8.2 Duas Lições Estruturais Definitivas
+1. **Política contínua unimodal (MLP `116→64→24`) tem teto estrutural de `~1450 Elo`:** mesmo com Behavior Cloning direto do campeão `E1` e decomposição `Target (3-way) + Lead`, fez `4,2%` vs `hardcore` e `0W–60L` vs `v5-pure` (`move_err = 0,599`) devido ao *mode-averaging* de estratégias mistas de Nash no movimento. Políticas de movimento em jogos simultâneos **precisam ser multimodais** (distribuição sobre direções/modos) e **autoregressivas** para coordenar foco de fogo entre as 3 naves.
+2. **Trocar apenas o avaliador escalar em `H = 1` atingiu platô (`±14 Elo`):** `NNUE v9` (`-12`), `DeepVal H5` (`+9`) e `DeepVal E1-116` (`-14`) provam que o próximo salto de Elo exige atacar **como o jogo é jogado** (geração de táticas coordenadas, posicionamento multi-turno, uso das armas/terreno) sem sacrificar o throughput do Stage 1.
+
+### 8.3 Estudo Estatístico Real da Dinâmica de Thorvarium 2 (`315` partidas na CPU, `$0`)
+- **Autópsia contra bots mais fracos (`135` jogos):** `E1` fez `45–0` vs `hardcore`, `45–0` vs `v5-pure` e `44–1` vs `evolved-nash`. A **única derrota** ocorreu em `C2` quando o campeão ficou colado na parede (`edge = 9 px`) no Turno 5 e tomou `1.700` de dano em um único turno.
+- **Efeito posicional nos 2 turnos seguintes (`t → t+1 + t+2`):**
+  - **Encurralamento:** naves perto da borda (`edge < 60 px`, `n = 1.328`) tomam **`558 HP`** em 2 turnos vs **`450 HP`** no centro (`edge > 130 px`, `n = 120`) — **`+24%` mais dano**.
+  - **Agrupamento vs Granada:** naves juntas (`< 140 px`, `n = 464`) tomam **`569 HP`** em 2 turnos vs **`480 HP`** espalhadas (`> 260 px`, `n = 595`) — **`+18,5%` mais dano**. (Sem Granada, espalhar demais não reduz dano: `521` juntas vs `600` espalhadas.)
+- **Eficiência real das armas (dano médio estimado por tiro):**
+  - **Torpedo:** `156,3 HP` curta (`<180 px`) → `116,6` média → `98,8` longa (`>340 px`); `80,1 HP` contra alvo rápido vs `122,9` contra lento; cai para `103,6` em `C1`.
+  - **Laser:** **`168,5 HP` curta** e **`122,2 HP` média** (acima do Torpedo!) com `82–86%` de consistência em `C1`.
+  - **Triple Torpedo:** `146,6 HP` curta (`100%` acerto) e **`124,3 HP` em `C2`** (`96%`, acima do Torpedo normal!).
+  - **Granada:** `80,2 HP` curta (ruim) → `108,5 HP` média (ótimo) → `59,4 HP` contra alvo rápido.
+- **Composições de naves:** o pool evoluído de `E1` bateu todos os 6 arquétipos fixos (`3×M5`: `0%`, `3×M1`: `1,7%`, `3×M2 Cloak`: `6,7%`, `Cloak+EMP`: `10%`, `Triple`: `20%`, `Meta 3×M4`: `30%`), com maior resistência em `C1` (`40–45%` para `Triple` e `Meta`).
+
+---
+
+## 9. `ThorNet-v7` (`2723 → ~2760 Elo`), `ThorNet-v8.1` (HL-Gauss + AABB) e Telemetria Científica
+
+### 9.1 Escada Unificada Oficial (`924` partidas espelhadas, `results/bench_v7_ladder.md`, âncora `legacy-dificil = 1000`)
+
+| # | Agente | Elo | Glicko-2 (±2RD) | Latência C++17 | Observação |
+| :-: | :--- | ---: | ---: | :---: | :--- |
+| **1** | **`v7-500ms`** *(antes de `flags=25`)* | **2723** | **2786 ± 118** | `0,31 ms` | `+48 Elo` sobre `v5-500ms`; escala **`+338 Elo`** de `100 → 500 ms` |
+| 2 | `v5-500ms` | **2675** | 2705 ± 118 | `0,96 ms` | Antigo campeão (`880k` params) |
+| **3** | **`v7-100ms`** | **2432** | **2447 ± 96** | `0,31 ms` | — |
+| 4 | `v5-100ms` | **2411** | 2447 ± 84 | `0,96 ms` | — |
+| **5** | **`v7-pure`** *(220k params)* | **2062** | **2062 ± 66** | `0,31 ms` | **`+81 Elo` direto** (`61,5%`, 96g) vs `v5-pure` com **4× menos parâmetros** |
+| 6 | `v5-pure` *(880k params)* | **2014** | 2034 ± 62 | `0,96 ms` | `42,1M` steps + Expert Iteration |
+| 7 | `v6-pure` *(3,73M params)* | **1977** | 1944 ± 100 | `1,04 ms` | — |
+| 8 | `v3-pure` | **1811** | 1813 ± 86 | `0,95 ms` | — |
+| 9 | `nnue-v6-100ms` | **1807** | 1809 ± 106 | `86 ms` | — |
+| 10 | `v7-bc-pure` *(pré-RL)* | **1776** | 1730 ± 86 | `0,31 ms` | `+267 Elo` de ganho no RL GPU |
+| 11 | `hardcore` | **1550** | 1477 ± 102 | `8 ms` | Bot JS |
+| 12 | `legacy-dificil` | **1000** | 814 ± 260 | `0,1 ms` | Âncora fixa |
+
+### 9.2 Ablações em CPU (`$0`) e Validação de `ThorNet-v8.1`
+- **O que deu certo (mantido):**
+  - **Runtime unificado `V7NetCPP` (`engine/native/v7_net_cpp.hpp`)** com `forward_state_pair` em lote (AVX2 2×4 FMA), paridade exata `8e-8`–`9e-7` vs PyTorch e **`0,31 ms/eval` (`~3.200 evals/s`)** em 1 thread — suporta `v7` e `v8` (`HL-Gauss 51 bins` + geometria AABB `half_w/half_h`).
+  - **`SH_FLAG_COORD_POLISH | SH_FLAG_NASH_COUNTER` (`flags=25`) no `thornet-v7-h2`:** **`+38 a +41 Elo`** (`60W–13D–47L`, `55,4%` em 120g; positivo nos 3 cenários `C0/C1/C2`) → promovido a padrão (elevando `v7-500ms` para **`~2760 Elo`**).
+  - **Laboratório de 8 Cenários Pré-Fabricados (`scripts/tactical_scenarios_lab.js`):** provou ser `4×` mais discriminativo que partidas do Turno 0 (`v7-pure 59,4%` vs `v5-pure 13,5%` contra defensor `100 ms`), mantendo-se estritamente como suíte de diagnóstico offline (sem *distribution shift* no treino).
+  - **Telemetria de treino + 4 Snapshots (`metrics_v8.csv`, `eval_probe_samples.npz`, `scripts/analyze_v8_run.py`):** detectou no gate de 25 min (`$0,85`) a causa exata do colapso da `v8.0` antes de investir compute em escala.
+- **O que falhou (revertido pela regra de ouro):**
+  - **Formações heurísticas fixas (`Pincer + Crossfire + Hammer&Anvil`):** **`-58` a `-70 Elo`** (`40%–41,7%` em 120g) — previsíveis frente à busca física exata.
+  - **Anel *Intercept-Disk* (`40..210 px`) + `used_penalty=3,5` / `T=1,60` (`v8.0`):** elevou taxa de turnos sem dano de `36% → 67%` (`140,5` vs `258,4 HP/turno`, `-232 Elo` vs `v7-pure`). Corrigido na `v8.1` (`85 px` + `penalty=0,8` + `T=1,05`).
+- **Teto estrutural comprovado (`v8.1`, `16,87M` steps, `225k` params):**
+  - Curado `C1` (`C1 MSE = 0,0208`, `99,0%` SignAcc nos probes), venceu `hardcore` (`90,0%`, `C2: 100%`), `v5-pure` (`54,2%`, `+29 Elo`) e `v5-h2 @ 100 ms` (`51,7%`, `C1: 60%`), além de vencer `v7` em `C2` (`60%` pura / `57%` @ 100 ms / `53%` @ 500 ms), empatando no agregado com `v7-h2` (`48,3%` @ 100 ms, `45,8%` @ 500 ms).
+  - **Conclusão para o próximo ciclo:** o teto de `~2050` pura / `~2760` @ 500 ms é estrutural do par **`225k` params + professor GPU `4×4` raso (`~2150 Elo`)**. Rompê-lo exigirá **Expert Replay contínuo** durante o RL (não apenas 12 épocas de BC) e/ou **CoordPolish dentro do kernel CUDA** + escala de capacidade (`d=160–192, L=4`).

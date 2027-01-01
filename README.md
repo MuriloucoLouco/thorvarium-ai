@@ -1,6 +1,8 @@
 # thorvarium-ai
 
-Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2** — focado em maximizar Elo (sem dataset humano prévio) com engine nativa **C++17 (N-API + OpenMP)**, busca contínua **Double Oracle RHEA-Nash**, avaliadores neurais **NNUE v2/v3**, co-evolução de loadouts, **Liga PSRO** e pacote **GPU-ready AlphaStar-PPO** (`gpu_pack/`).
+Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2** — focado em maximizar Elo (sem dataset humano prévio) com engine nativa **C++17 (N-API + OpenMP + AVX2)**, simulador **100% CUDA GPU (`2,37M turnos/s`)**, busca contínua **Double Oracle RHEA-Nash / Super-Hybrid**, avaliadores neurais **NNUE v2–v8** e Transformers autoregressivos **AlphaStar v5 / AlphaZero v6 / ThorNet-v7 & v8** (`gpu_pack/`).
+
+> **Campeão atual:** **`thornet-v7-h2` (`~2723–2760 Elo` @ 500 ms, Glicko-2 `2786 ± 118` na escada unificada de 924 partidas ancorada em `legacy-dificil = 1000`)** — motor C++17 AVX2 de **`0,31 ms/eval` (`220k` params)** + `NashCounter + CoordPolish` (`flags=25`). Veja a escada completa em [results/bench_v7_ladder.md](results/bench_v7_ladder.md).
 
 ## Agentes ativos
 
@@ -23,8 +25,10 @@ Laboratório aberto e poliglota de Inteligência Artificial para **Thorvarium 2*
 | `alphastar-h2` | **Campeão Rápido `v5 + NNUE v7`** | Transformer C++17 **`v5` autoregressivo** + **`NNUE v7`** (`+48 Elo`) + **Batch Duplo AVX2 2×4 FMA** + **CFR+/RM+** + **Calibração `H=1→H=2`** (`+55` a `+61 Elo @ 100 ms` / `+89 Elo @ 500 ms` sobre `v3`) |
 | `alphastar-deep` | **Campeão Deep Think `v5 + NNUE v7` (`2s` / `5s H=3`)** | Escalonamento *anytime* (`79,7%` `2s vs 500ms`, `62,5%` `5s H=3 vs 2s`, `81,3%` `5s H=3 vs 500ms`), **`H=3` seletivo no suporte Mini-Nash** e **Endgame `H=4`** |
 | `sm-mcts-v6` | **Árvore Crescente GT-CFR / SM-MCTS (C++17)** | Árvore simultânea de profundidade variável (`H=2..8`), Equilíbrio Exato CFR+ por nó, calibração de horizonte e paralelização na raiz (`engine/native/sm_mcts.hpp`) |
-| `super-hybrid-v6` | **Campeão CPU (`~2557 Elo @ 500 ms`, `+189 Elo` sobre o `500 ms` anterior)** | Motor `resolve_turn` C++17 **`5,31×` mais rápido** (bit-a-bit idêntico, `~50k` simulações/turno em `500 ms`, `+189 ± 56 Elo` em 200 jogos inéditos) + `decode_plan_ar` no Turno 2 + seleção CFR+ Nash-support + sementes táticas cirúrgicas + polimento local por nave + `NNUE v7` |
-| `alphazero-v6-pure` / `qsearch` / `super` / `dual` | **Runtime C++17 AVX2 `AlphaZero v6` (`ThorvariumV6Net`)** | Motor nativo `V6NetCPP` (`engine/native/v6_net_cpp.hpp`) com Pre-RMSNorm + SwiGLU + HL-Gauss 51 bins + Coordenação AR + Crítico Bilinear `Q(s,a1,a2)` (paridade `< 1e-4` vs PyTorch). Suporta professor `small` (`3,73M`, `~1,04 ms/eval`), aluno destilado `fast` (`845k`, `~0,28 ms/eval`) e modo `dual` (raiz + árvore rápida). Caminho customizável via `THORVARIUM_V6_MODEL`. |
+| `super-hybrid-v6` | **Campeão CPU (`~2557–2589 Elo @ 500 ms`)** | Motor `resolve_turn` C++17 **`5,85×` mais rápido** (`5,31×` física + `1,10×` AVX2 FMA/Padé `fast_tanh`, `~55k` simulações/turno em `500 ms`, `+189 ± 56 Elo` em 200g; `h2_weight=0` validado com **`+32 ± 34 Elo`** em 400g) + seleção CFR+ Nash-support + sementes táticas + polimento local por nave + `NNUE v7` (suporte nativo a `116` features e `FastRolloutPolicy` AVX2) |
+| `alphazero-v6-pure` / `qsearch` / `super` / `dual` | **Runtime C++17 AVX2 `AlphaZero v6` (`ThorvariumV6Net`)** | Motor nativo `V6NetCPP` (`engine/native/v6_net_cpp.hpp`) com Pre-RMSNorm + SwiGLU + HL-Gauss 51 bins + Coordenação AR + Crítico Bilinear `Q(s,a1,a2)` (paridade `< 1e-4` vs PyTorch). Em `500 ms`, `V6Net` 64-bin perdeu `-61` a `-94 Elo` para busca contínua; preservado como referência experimental. Caminho via `THORVARIUM_V6_MODEL`. |
+| `thornet-v7-pure` / `v7-bc-pure` | **Transformer Multimodal AR Puro `v7` (`0,31 ms`, `2062 Elo`)** | `ThorNet-v7` (`220k` params, `859 KB`, `12×24` tokens, movimento polar multimodal 33 bins + alvo relativo 3-way + lead 9 + arma 2, coordenação AR `Ship 0→1→2`, `22,1M` steps CUDA) — **`+81 Elo` (`61,5%` em 96g) sobre `v5-pure` com 4× menos parâmetros!** |
+| `thornet-v7-h2` | **Novo Campeão Geral (`~2723–2760 Elo @ 500 ms`)** | Motor nativo unificado `V7NetCPP` (`engine/native/v7_net_cpp.hpp`, AVX2 `forward_state_pair` em lote, `0,31 ms/eval`, `~3.200 evals/s`) + busca Super-Hybrid H=2 + `NashCounter + CoordPolish` (`flags=25`, **`+38 Elo`** verificado em 120g). Escala **`+338 Elo`** de `100 → 500 ms` e suporta também modelos `ThorNet-v8` (`HL-Gauss 51 bins` + geometria AABB `half_w/half_h`, `models/thornet_v8_fast.json`, forte em `C2: 60%` vs `v7`). |
 
 *(Abordagens que atingiram teto claro de Elo ou foram estritamente dominadas — `sm-mcts`, `neuro-es`, `nash-matrix`, `rhea`/`rhea-nash` JS e `nnue` v1 — ficam preservadas em [agents/archive/README.md](agents/archive/README.md). O diário cronológico está em [docs/AI_DEVLOG.md](docs/AI_DEVLOG.md) e o caderno completo de pesquisa, ablações positivas/negativas e lições aprendidas está em [docs/RESEARCH_AND_ABLATIONS.md](docs/RESEARCH_AND_ABLATIONS.md).)*
 
@@ -79,6 +83,18 @@ node scripts/bench_v6_eval.js --v6 models/alphazero_v6.json --suite pure --pairs
 # Cloud GPU via Modal ($30/mês grátis no plano Starter):
 # modal run gpu_pack/modal_train_v6.py --mode bench
 # modal run --detach gpu_pack/modal_train_v6.py --mode phase1
+
+# ThorNet-v7 & ThorNet-v8 (Multimodal AR Entity Transformer + HL-Gauss 51 bins + CUDA 100% GPU)
+PYTHONPATH=gpu_pack:. .venv/bin/python gpu_pack/train_thornet_v8.py --smoke-cpu
+PYTHONPATH=. .venv/bin/python scripts/verify_v7_parity.py models/thornet_v7.json
+PYTHONPATH=gpu_pack:. .venv/bin/python scripts/verify_v8_parity.py
+node scripts/bench_v7_ladder.js --workers 4 --threads 1 --save results/bench_v7_ladder.md
+node scripts/tactical_scenarios_lab.js
+node scripts/autopsy_v7_tactics.js
+node scripts/bench_arsenal_matrix.js
+# Telemetria e análise offline pós-treino Modal:
+# .venv/bin/modal run gpu_pack/modal_train_v8.py --preset fast --minutes 25 --k-cands 4 --m-cands 4 --h2-top 4
+# PYTHONPATH=. .venv/bin/python scripts/analyze_v8_run.py results/v8_telemetry --bench-snapshots
 
 # Torneio round-robin paralelo com partidas espelhadas (Elo + Glicko-2 + Nash Matrix)
 npm run tournament -- --pairs 6 --budget 50

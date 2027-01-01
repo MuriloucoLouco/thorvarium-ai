@@ -328,6 +328,43 @@ A barreira dos **2000+ Elo** foi ultrapassada rodando **100% em CPU** em ~1,3s/t
    - `WIDE_500 (pop=44, opp=16, top_k=10)`: `101W-11D-88L` (`+23 ± 49`, tendência positiva dentro da margem).
    - `Geometry-NNUE v8` (`96` features com raycast real de asteroide, `models/nnue_v8.json`): `+12 ± 48` (`C0: 57,4%`, `C1: 57,6%`, mas `C2: 40,2%`); mantida como opt-in, preservando `NNUE v7` como padrão.
 
+## Ato 17 — Simulador 100% CUDA GPU (`2,32 Bilhões` de Turnos), Fim da Linha 64-bin, Raio-X e Estudo Estatístico Real do Jogo
+
+1. **Mais `+10%` na CPU (AVX2 FMA + Padé `fast_tanh`):** otimização vetorial do `NnueNet::forward` e `fast_hypot` em `engine/native/thorvarium_native.cpp`, levando o ganho acumulado de throughput na CPU para **`~5,85×`**.
+2. **Simulador de Física 100% GPU-Residente (`gpu_pack/thorvarium_cuda.cu` + `gpu_pack/cuda_env.py`):**
+   - Reescrevemos toda a física exata do Thorvarium 2 em CUDA C++ (incluindo a peculiaridade `mortas2` do `frame_145` do SWF original): **`2,37M` turnos/s** na T4 (`100%` paridade de término vs C++).
+   - **Encerramento definitivo da linha `V6Net` 64-bin:** após 8h grátis no Kaggle T4 (`220M` search_evals, `uniq=4,00/4`), a rede pura bateu `v5-pure` (`+24` a `+28 Elo`), mas na busca `@ 500 ms` perdeu **`-61` a `-94 Elo`** (`v6-super`, `v6-dual`).
+   - **Descoberta `E1 (h2_weight = 0)`:** remover o Turno 2 discreto do `v5` em `500 ms` ganhou **`+32 ± 34 Elo`** em **400 jogos inéditos** (`207W-23D-170L`, `54,6%`, `p = 0,032`, positivo em `C0/C1/C2`), confirmando que ações discretas de 64 bins atrapalham a busca contínua.
+3. **Experimento de Busca Profunda Contínua `H = 5` em GPU (`116` features + `FastRolloutPolicy` em Shared Memory):**
+   - Adicionamos `116` features (`80` base + velocidades `(vx, vy)` + asteroides + buraco negro + `safe_mobility` em 24 raios + `cover_ratio` de cobertura LOS) e kernel fundido `k_rollout_horizon_continuous` rodando `FastRolloutPolicy [116→64→24]` (`Target + Lead + Move + Weapon`) dentro da Shared Memory da GPU.
+   - **Piloto de 30 min na Modal `L40S` (`~$1,00`):** simulou **`2,32 bilhões` de turnos** (`1,29M` turnos/s sustentados em `H = 5`, `shaping = 0,0`, `gamma = 0,99`).
+   - **Resultados honestos (`@ 500 ms`, 400 jogos + avaliação pura):**
+     - `DeepValueNet (116 feat)` do zero já empatou/passou levemente `E1` (`+9 ± 48 Elo`; com `FastRolloutPolicy` em `H=5`: `+10 ± 48 Elo`) e superou `NNUE v7` em calibração (`+16%` em C1, `+9%` nos Turnos 1–3).
+     - Treinando `DeepVal-E1-116` em `42,6k` estados reais do campeão `E1` (`$0` CPU), a calibração bateu recorde histórico (**`+23,3%` em C1**, **`+20,5%` nos Turnos 1–3**, **`86,7%` nos Turnos 8+**), mas em `H=1 @ 500 ms` empatou (`-14 ± 49 Elo`, `C1: 56%`, `C0: 46%`, `C2: 42%`) pelo custo dos `144` raycasts/folha no Stage 1.
+     - **Descoberta decisiva sobre `FastRolloutPolicy` MLP contínuo (9k params):** tanto após 30 min de RL (`0,8%` vs `hardcore`) quanto após Behavior Cloning direto do campeão `E1` (`4,2%` vs `hardcore`, `0-60` vs `v5-pure`), uma política contínua **unimodal** trava em `~1450 Elo` por *mode-averaging* de Nash no movimento (a média entre esquivar pra cima e pra baixo é ficar parado!).
+4. **Mudança de Direção — Raio-X Comportamental + Estudo Estatístico Real do Jogo (`$0` CPU):**
+   - Criamos bateria de 12 probes táticos/estratégicos e um estudo estatístico de `315` partidas reais revelando a física estratégica real do Thorvarium 2:
+     - **Encurralamento comprovado:** naves perto da borda (`<60 px`) tomam **`+24%` mais dano nos 2 turnos seguintes** (`558` vs `450 HP`, `n=1448`). Até a única derrota de `E1` em 135 jogos contra bots mais fracos (`45-0 hardcore`, `45-0 v5-pure`, `44-1 evolved-nash`) ocorreu com o campeão colado na parede (`edge=9 px`, tomando `1700` de dano em 1 turno).
+     - **Agrupamento comprovado:** naves juntas (`<140 px`) contra Granada tomam **`+18,5%` mais dano em 2 turnos** (`569` vs `480 HP`, `n=1059`).
+     - **Eficiência real das armas:** Torpedo perde quase `40%` de dano médio de curta (`156 HP/tiro`) para longa distância (`99 HP/tiro`) e cai para `80 HP/tiro` contra naves rápidas; **Laser supera Torpedo em curta/média distância** (`168,5` e `122,2 HP/tiro`, `82–86%` de consistência em `C1`); **Triple Torpedo** supera Torpedo normal em `C2` (`124,3` vs `120,4 HP/tiro`, `96%`!).
+
+## Ato 18 — `ThorNet-v7` (`2723 → ~2760 Elo`!), `ThorNet-v8.1` (HL-Gauss + AABB + Telemetria), Autópsia Tática e 8 Puzzles Pré-Fabricados
+
+1. **Nova Arquitetura `ThorNet-v7` (`gpu_pack/thornet_v7.py` + `engine/native/v7_net_cpp.hpp`, `219.856` params, `859 KB`):**
+   - Resolve o *mode-averaging* de Nash com **movimento polar multimodal (33 bins = parado + 16 direções × 2 raios)** + **alvo relativo (3-way)** + **lead (9 offsets)** + **arma (2)** + **coordenação autoregressiva `Ship 0 → 1 → 2`**, sobre `12×24` tokens de entidade.
+   - Treinado em apenas 1 sessão piloto na Modal `L40S` (`22,07M` steps, `401,5M` evals, `gamma=0,99`, `shaping=0,0`) e portado para C++17 AVX2 com `forward_state_pair` em lote (**`0,31 ms/eval`**, `3,1×` mais rápido que `v5`, paridade `9,5e-7` vs PyTorch).
+   - **Escada Unificada Oficial (`924` partidas espelhadas, âncora `legacy-dificil = 1000`, `results/bench_v7_ladder.md`):**
+     - `v7-bc-pure` (`1776`) → **`v7-pure` (`2062 Elo` em `0,31 ms`, `+81 Elo` direto / `61,5%` em 96g sobre `v5-pure` com 4× menos params!)** → `v7-100ms` (`2432`) → **`v7-500ms` (`2723 Elo` / `2786 ± 118` Glicko-2, `+48 Elo` sobre `v5-500ms`!)**.
+     - Escala **`+338 Elo`** de `100 → 500 ms` (vs `+247 Elo` da `v5`) graças ao throughput `2×` maior no Stage 1.
+2. **Descobertas em CPU (`$0`, ~1.800 jogos) — Autópsia, 8 Puzzles, Matriz de Arsenal e `+38 Elo` em Busca:**
+   - **Autópsia tática (`scripts/autopsy_v7_tactics.js`):** esquiva **não** é o gargalo (`31%–42%` dos turnos ofensivos já dão 0 de dano); o gargalo real é a falta de cerco angular (`61,5°` na busca) e o encurralamento na parede (`58%–76%` das mortes ocorrem em `edge < 60 px`).
+   - **8 Cenários Pré-Fabricados (`scripts/tactical_scenarios_lab.js`):** `v7-pure` fez **`59,4%`** de média contra defensor `100 ms` (vs `13,5%` da `v5-pure`, `4×` mais discriminativo que jogos do Turno 0!).
+   - **Matriz de Arsenal (`scripts/bench_arsenal_matrix.js`, 192g):** `Cloak-Flank` (`56%`) e `Laser-Sniper` (`56%`) superam o pool em `C0`; `EMP-Lock` (`56%`) supera em `C2`; `TorpGran` lidera `C1` (`50%`); `Triple-Net` (`4%`) e `3×M5` (`10%`) são dominados em 2400+.
+   - **Ablação de Busca (`420g`):** formações heurísticas rígidas perderam (`-58 Elo`), mas **`NashCounter + CoordPolish` (`flags=25`) ganhou `+38 a +41 Elo` (`60–13–47`, `55,4%` em 120g)** e foi promovido a padrão no `thornet-v7-h2` (elevando `v7-500ms` para **`~2760 Elo`**!).
+3. **`ThorNet-v8.1` (`225k` params, HL-Gauss 51 bins + AABB de asteroides `half_w/half_h` + Telemetria Completa):**
+   - Pipeline de observabilidade (`metrics_v8.csv`, `eval_probe_samples.npz`, 4 snapshots `25%/50%/75%/100%` + `scripts/analyze_v8_run.py`) detectou imediatamente na `v8.0` o excesso de ruído (`used_penalty=3,5`, `T=1,60`) e o anel *Intercept-Disk* largo demais (`67%` de turnos zerados), economizando compute antes da escala.
+   - Após correção cirúrgica (`v8.1`, `16,87M` steps na L40S, `L_pi = 1,90`, `C1 MSE = 0,0208`, `0/33` bins mortos): bateu `hardcore` (`90,0%`, `C2: 100%`), bateu `v5-pure` (`54,2%`, `+29 Elo`), bateu `v5-h2 @ 100 ms` (`51,7%`, `C1: 60%`) e venceu `v7` em `C2` (`60%` pura / `57%` @ 100 ms / `53%` @ 500 ms), empatando no agregado (`48,3%` @ 100 ms, `45,8%` @ 500 ms) — provando que `225k` + professor `4×4` atingiu seu teto estrutural (`~2050` pura / `~2750` @ 500 ms).
+
 ---
 
 ## Roteiro Sugerido para o Vídeo no YouTube

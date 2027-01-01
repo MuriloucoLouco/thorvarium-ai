@@ -588,6 +588,114 @@ function run_super_hybrid_v6_native({
   return { plans, matrix, evals: res.evals, as_evals: res.asEvals };
 }
 
+function v7_forward_native(eng, v7_weights, v7_cfg, team) {
+  if (!native || !native.v7Forward) return null;
+  const st = pack_engine_state(eng);
+  return native.v7Forward(st, v7_weights, v7_cfg, team);
+}
+
+function v7_sample_k_native(eng, v7_weights, v7_cfg, team, k = 4, temp = 1.0, seed = 1) {
+  if (!native || !native.v7SampleK) throw new Error('Addon nativo C++ v7SampleK não compilado');
+  const st = pack_engine_state(eng);
+  const res = native.v7SampleK(st, v7_weights, v7_cfg, team, k, temp, seed | 0);
+  const plans = [];
+  for (let i = 0; i < k; i += 1) {
+    plans.push(unpack_plan_from_buf(res.plans, i * 21));
+  }
+  return {
+    plans,
+    actions: res.actions,
+    value: res.value,
+  };
+}
+
+function run_super_hybrid_v7_native({
+  eng,
+  my_seeds,
+  opp_seeds,
+  weights,
+  nn_sizes = null,
+  nn_params = null,
+  nn_blend = 0,
+  v7_weights,
+  v7_cfg,
+  as_weights_2 = null,
+  ens_blend = 0,
+  as_value_blend = 0.45,
+  h2_weight = 0.32,
+  team = 1,
+  time_budget_ms = 500,
+  seed = 1,
+  pop_size = 28,
+  top_k = 8,
+  threads = 1,
+  flags = 0,
+}) {
+  if (!native || !native.runSuperHybridV7) {
+    throw new Error('Addon nativo C++ runSuperHybridV7 não compilado');
+  }
+  const enemy_team = team === 1 ? 2 : 1;
+  const st = pack_engine_state(eng);
+  const my_buf = pack_plans_batch(my_seeds, team);
+  const opp_buf = pack_plans_batch(opp_seeds, enemy_team);
+  const w_buf = pack_eval_weights(weights);
+  const sizes_buf = nn_sizes ? Int32Array.from(nn_sizes) : new Int32Array(0);
+  const params_buf = nn_params instanceof Float32Array ? nn_params : Float32Array.from(nn_params || []);
+  const w2_buf = as_weights_2 instanceof Float32Array ? as_weights_2 : new Float32Array(0);
+
+  const res = native.runSuperHybridV7(
+    st,
+    my_buf,
+    opp_buf,
+    w_buf,
+    sizes_buf,
+    params_buf,
+    nn_blend,
+    v7_weights,
+    v7_cfg,
+    w2_buf,
+    ens_blend,
+    as_value_blend,
+    h2_weight,
+    team,
+    time_budget_ms,
+    seed | 0,
+    pop_size,
+    top_k,
+    threads,
+    flags | 0
+  );
+
+  const plans = [];
+  for (let i = 0; i < res.topK; i += 1) {
+    plans.push(unpack_plan_from_buf(res.plans, i * 21));
+  }
+  const matrix = [];
+  for (let i = 0; i < res.topK; i += 1) {
+    const row = new Array(res.topM);
+    for (let j = 0; j < res.topM; j += 1) {
+      row[j] = res.matrix[i * res.topM + j];
+    }
+    matrix.push(row);
+  }
+  return { plans, matrix, evals: res.evals, as_evals: res.asEvals };
+}
+
+function set_fast_rollout_policy_native(params) {
+  if (!native || !native.setFastRolloutPolicy) return false;
+  if (!params) return native.setFastRolloutPolicy(null);
+  const buf = params instanceof Float32Array ? params : Float32Array.from(params);
+  return native.setFastRolloutPolicy(buf);
+}
+
+function set_stage2_nnue_native(sizes, params, blend = 0.0) {
+  if (!native || !native.setStage2Nnue) return false;
+  if (!sizes || !params || !(blend > 0)) return native.setStage2Nnue(null, null, 0.0);
+  const sBuf = sizes instanceof Int32Array ? sizes : Int32Array.from(sizes);
+  const pBuf = params instanceof Float32Array ? params : Float32Array.from(params);
+  return native.setStage2Nnue(sBuf, pBuf, blend);
+}
+
 module.exports = {
   is_native_available,
   simulate_turn_native,
@@ -595,14 +703,19 @@ module.exports = {
   run_double_oracle_alphastar_native,
   run_super_hybrid_alphastar_native,
   run_super_hybrid_v6_native,
+  run_super_hybrid_v7_native,
   run_sm_mcts_alphastar_native,
   test_rm_plus_matrix_native,
   alphastar_forward_native,
   v6_forward_native,
   v6_sample_k_native,
   v6_predict_q_matrix_native,
+  v7_forward_native,
+  v7_sample_k_native,
   eval_matrix_native,
   run_sm_mcts_native,
+  set_fast_rollout_policy_native,
+  set_stage2_nnue_native,
   pack_engine_state,
   pack_moves_list,
 };

@@ -1074,6 +1074,191 @@ void extract_features_v4(const State& st, int team, float out[96]) {
   out[95] = static_cast<float>(opp_kill) / 3.0f;
 }
 
+static constexpr float COS12_CPP[12] = {
+  1.0f, 0.86602540f, 0.5f, 0.0f, -0.5f, -0.86602540f,
+  -1.0f, -0.86602540f, -0.5f, 0.0f, 0.5f, 0.86602540f
+};
+static constexpr float SIN12_CPP[12] = {
+  0.0f, 0.5f, 0.86602540f, 1.0f, 0.86602540f, 0.5f,
+  0.0f, -0.5f, -0.86602540f, -1.0f, -0.86602540f, -0.5f
+};
+
+void extract_features_116_cpp(const State& st, int team, float out[116]) {
+  std::memset(out, 0, sizeof(float) * 116);
+  extract_features_v3(st, team, out);
+
+  const float flip = (team == 2) ? -1.0f : 1.0f;
+  const double cx = ARENA_MIN_X + ARENA_WIDTH * 0.5;
+  const double cy = ARENA_MIN_Y + ARENA_HEIGHT * 0.5;
+  const double inv_hw = 1.0 / (ARENA_WIDTH * 0.5);
+  const double inv_hh = 1.0 / (ARENA_HEIGHT * 0.5);
+
+  const Ship* own[3]; int no = 0;
+  const Ship* opp[3]; int ne = 0;
+  for (int i = 1; i <= 6; ++i) {
+    if (st.ships[i].team == team) own[no++] = &st.ships[i];
+    else opp[ne++] = &st.ships[i];
+  }
+  auto cmp = [](const Ship* a, const Ship* b) {
+    return (a->alive ? a->hp : -1.0) > (b->alive ? b->hp : -1.0);
+  };
+  std::sort(own, own + no, cmp);
+  std::sort(opp, opp + ne, cmp);
+
+  // [80..91]: Velocities (prev_dx/speed, prev_dy/speed)
+  for (int i = 0; i < 3; ++i) {
+    if (i < no && own[i]->alive) {
+      const double inv_sp = 1.0 / std::max(60.0, own[i]->speed);
+      out[80 + i * 2]     = static_cast<float>(std::clamp(own[i]->prev_dx * inv_sp, -1.0, 1.0)) * flip;
+      out[80 + i * 2 + 1] = static_cast<float>(std::clamp(own[i]->prev_dy * inv_sp, -1.0, 1.0)) * flip;
+    }
+    if (i < ne && opp[i]->alive && !opp[i]->cloaked) {
+      const double inv_sp = 1.0 / std::max(60.0, opp[i]->speed);
+      out[86 + i * 2]     = static_cast<float>(std::clamp(opp[i]->prev_dx * inv_sp, -1.0, 1.0)) * flip;
+      out[86 + i * 2 + 1] = static_cast<float>(std::clamp(opp[i]->prev_dy * inv_sp, -1.0, 1.0)) * flip;
+    }
+  }
+
+  // [92..101]: Up to 5 asteroid centers (normalized)
+  const int n_ast = std::min(5, st.n_asteroids);
+  for (int a = 0; a < n_ast; ++a) {
+    const double ax = 0.5 * (st.asteroids[a].aabb.xmin + st.asteroids[a].aabb.xmax);
+    const double ay = 0.5 * (st.asteroids[a].aabb.ymin + st.asteroids[a].aabb.ymax);
+    out[92 + a * 2]     = static_cast<float>((ax - cx) * inv_hw) * flip;
+    out[92 + a * 2 + 1] = static_cast<float>((ay - cy) * inv_hh) * flip;
+  }
+
+  // [102..103]: Black hole center (normalized)
+  if (st.has_bh) {
+    const double bx = 0.5 * (st.bh_aabb.xmin + st.bh_aabb.xmax);
+    const double by = 0.5 * (st.bh_aabb.ymin + st.bh_aabb.ymax);
+    out[102] = static_cast<float>((bx - cx) * inv_hw) * flip;
+    out[103] = static_cast<float>((by - cy) * inv_hh) * flip;
+  }
+
+  // [104..109]: safe_mobility (12 directions x 2 distances = 24 rays)
+  // [110..115]: cover_ratio (fraction of LOS segments to opposing live ships blocked by asteroids)
+  auto compute_geom = [&](const Ship* s, bool is_enemy, const Ship* const* opp_list, int n_opp_list, float& mob_out, float& cov_out) {
+    if (!s || !s->alive) { mob_out = 0.0f; cov_out = 0.0f; return; }
+    const double sx = (is_enemy && s->cloaked) ? s->prev_x : s->x;
+    const double sy = (is_enemy && s->cloaked) ? s->prev_y : s->y;
+    const double sp = std::max(60.0, s->speed);
+    int free_rays = 0;
+    for (int k = 0; k < 12; ++k) {
+      const double ca = COS12_CPP[k], sa = SIN12_CPP[k];
+      for (int d_i = 0; d_i < 2; ++d_i) {
+        const double dist = (d_i == 0) ? (0.5 * sp) : sp;
+        const double tx = sx + ca * dist;
+        const double ty = sy + sa * dist;
+        bool ok = (tx >= ARENA_MIN_X + 15.0 && tx <= ARENA_MAX_X - 15.0 &&
+                   ty >= ARENA_MIN_Y + 15.0 && ty <= ARENA_MAX_Y - 15.0);
+        if (ok && st.n_asteroids > 0) {
+          for (int a = 0; a < st.n_asteroids; ++a) {
+            if (segment_hits_aabb_pad(sx, sy, tx, ty, st.asteroids[a].aabb, 18.0)) { ok = false; break; }
+          }
+        }
+        if (ok && st.has_bh) {
+          if (segment_hits_aabb_pad(sx, sy, tx, ty, st.bh_aabb, 24.0)) ok = false;
+        }
+        if (ok) free_rays++;
+      }
+    }
+    mob_out = static_cast<float>(free_rays) * (1.0f / 24.0f);
+
+    if (st.n_asteroids == 0) { cov_out = 0.0f; return; }
+    int blocked = 0, cnt = 0;
+    for (int j = 0; j < n_opp_list; ++j) {
+      const Ship* o = opp_list[j];
+      if (!o || !o->alive) continue;
+      cnt++;
+      const double ox = (!is_enemy && o->cloaked) ? o->prev_x : o->x;
+      const double oy = (!is_enemy && o->cloaked) ? o->prev_y : o->y;
+      for (int a = 0; a < st.n_asteroids; ++a) {
+        if (segment_hits_aabb_pad(sx, sy, ox, oy, st.asteroids[a].aabb, 6.0)) { blocked++; break; }
+      }
+    }
+    cov_out = cnt > 0 ? static_cast<float>(blocked) / static_cast<float>(cnt) : 0.0f;
+  };
+
+  for (int i = 0; i < 3; ++i) {
+    compute_geom(i < no ? own[i] : nullptr, false, opp, ne, out[104 + i], out[110 + i]);
+    compute_geom(i < ne ? opp[i] : nullptr, true,  own, no, out[107 + i], out[113 + i]);
+  }
+}
+
+struct FastRolloutPolicyCpp {
+  static constexpr int IN_DIM = 116;
+  static constexpr int HIDDEN = 64;
+  static constexpr int OUT_DIM = 24;
+  static constexpr int TOTAL_PARAMS = IN_DIM * HIDDEN + HIDDEN + HIDDEN * OUT_DIM + OUT_DIM; // 9048
+
+  bool enabled = false;
+  alignas(32) float w1[HIDDEN * IN_DIM] = {};
+  alignas(32) float b1[HIDDEN] = {};
+  alignas(32) float w2[OUT_DIM * HIDDEN] = {};
+  alignas(32) float b2[OUT_DIM] = {};
+
+  void clear() { enabled = false; }
+
+  void load(const float* params, size_t len) {
+    if (!params || len != TOTAL_PARAMS) { enabled = false; return; }
+    size_t off = 0;
+    std::memcpy(w1, params + off, sizeof(float) * HIDDEN * IN_DIM); off += HIDDEN * IN_DIM;
+    std::memcpy(b1, params + off, sizeof(float) * HIDDEN);          off += HIDDEN;
+    std::memcpy(w2, params + off, sizeof(float) * OUT_DIM * HIDDEN); off += OUT_DIM * HIDDEN;
+    std::memcpy(b2, params + off, sizeof(float) * OUT_DIM);
+    enabled = true;
+  }
+
+  static inline float fast_tanh_f(float x) {
+    if (x > 3.0f) x = 3.0f;
+    else if (x < -3.0f) x = -3.0f;
+    const float x2 = x * x;
+    return x * (27.0f + x2) / (27.0f + 9.0f * x2);
+  }
+
+  void forward(const float feat[IN_DIM], float out[OUT_DIM]) const {
+    alignas(32) float hid[HIDDEN];
+    for (int h = 0; h < HIDDEN; ++h) {
+      const float* row = w1 + h * IN_DIM;
+      float acc = b1[h];
+      int i = 0;
+#ifdef __AVX2__
+      __m256 vsum = _mm256_setzero_ps();
+      for (; i + 8 <= IN_DIM; i += 8) {
+        vsum = _mm256_fmadd_ps(_mm256_loadu_ps(row + i), _mm256_loadu_ps(feat + i), vsum);
+      }
+      alignas(32) float tmp[8];
+      _mm256_store_ps(tmp, vsum);
+      acc += (tmp[0] + tmp[1] + tmp[2] + tmp[3]) + (tmp[4] + tmp[5] + tmp[6] + tmp[7]);
+#endif
+      for (; i < IN_DIM; ++i) acc += row[i] * feat[i];
+      hid[h] = fast_tanh_f(acc);
+    }
+    for (int o = 0; o < OUT_DIM; ++o) {
+      const float* row = w2 + o * HIDDEN;
+      float acc = b2[o];
+      int h = 0;
+#ifdef __AVX2__
+      __m256 vsum = _mm256_setzero_ps();
+      for (; h + 8 <= HIDDEN; h += 8) {
+        vsum = _mm256_fmadd_ps(_mm256_loadu_ps(row + h), _mm256_load_ps(hid + h), vsum);
+      }
+      alignas(32) float tmp[8];
+      _mm256_store_ps(tmp, vsum);
+      acc += (tmp[0] + tmp[1] + tmp[2] + tmp[3]) + (tmp[4] + tmp[5] + tmp[6] + tmp[7]);
+#endif
+      for (; h < HIDDEN; ++h) acc += row[h] * hid[h];
+      out[o] = acc;
+    }
+  }
+};
+
+static FastRolloutPolicyCpp g_fast_policy;
+static NnueNet g_stage2_nnue;
+static std::vector<float> g_stage2_nnue_buf;
+static double g_stage2_blend = 0.0;
+
 double evaluate_state_cpp(const State& st, int team, const EvalWeights& w, const NnueNet& nn) {
   if (st.outcome == 1) return (team == 1) ? 10000.0 : -10000.0;
   if (st.outcome == 2) return (team == 2) ? 10000.0 : -10000.0;
@@ -1136,7 +1321,11 @@ double evaluate_state_cpp(const State& st, int team, const EvalWeights& w, const
 
   if (nn.enabled && nn.blend > 0.0) {
     double nn_val = 0.0;
-    if (nn.sizes[0] == 96) {
+    if (nn.sizes[0] == 116) {
+      float feat116[116];
+      extract_features_116_cpp(st, team, feat116);
+      nn_val = nn.forward(feat116) * 1600.0;
+    } else if (nn.sizes[0] == 96) {
       float feat96[96];
       extract_features_v4(st, team, feat96);
       nn_val = nn.forward(feat96) * 1600.0;
@@ -1425,6 +1614,7 @@ inline void combine_moves(const TeamPlan& t1, const TeamPlan& t2, Move out[7]) {
 
 #include "alphastar_cpp.hpp"
 #include "v6_net_cpp.hpp"
+#include "v7_net_cpp.hpp"
 #include "sm_mcts.hpp"
 #include "super_hybrid.hpp"
 
@@ -3590,6 +3780,339 @@ static napi_value napi_run_super_hybrid_v6(napi_env env, napi_callback_info info
   return out_obj;
 }
 
+static napi_value napi_set_fast_rollout_policy(napi_env env, napi_callback_info info) {
+  size_t argc = 1;
+  napi_value argv[1];
+  napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+  if (argc < 1) {
+    thor::g_fast_policy.clear();
+  } else {
+    napi_valuetype vt;
+    napi_typeof(env, argv[0], &vt);
+    if (vt == napi_null || vt == napi_undefined) {
+      thor::g_fast_policy.clear();
+    } else {
+      napi_typedarray_type t;
+      size_t len = 0, byte_off = 0;
+      void* data = nullptr;
+      napi_value ab;
+      if (napi_get_typedarray_info(env, argv[0], &t, &len, &data, &ab, &byte_off) == napi_ok &&
+          t == napi_float32_array && len == thor::FastRolloutPolicyCpp::TOTAL_PARAMS) {
+        thor::g_fast_policy.load(static_cast<const float*>(data), len);
+      } else {
+        thor::g_fast_policy.clear();
+      }
+    }
+  }
+  napi_value res;
+  napi_get_boolean(env, thor::g_fast_policy.enabled, &res);
+  return res;
+}
+
+static napi_value napi_set_stage2_nnue(napi_env env, napi_callback_info info) {
+  size_t argc = 3;
+  napi_value argv[3];
+  napi_get_cb_info(env, info, &argc, argv, nullptr, nullptr);
+  thor::g_stage2_nnue = thor::NnueNet();
+  thor::g_stage2_blend = 0.0;
+  if (argc >= 3) {
+    napi_valuetype vt0, vt1;
+    napi_typeof(env, argv[0], &vt0);
+    napi_typeof(env, argv[1], &vt1);
+    if (vt0 != napi_null && vt0 != napi_undefined && vt1 != napi_null && vt1 != napi_undefined) {
+      napi_typedarray_type t0, t1;
+      size_t len0 = 0, len1 = 0, off0 = 0, off1 = 0;
+      void* d0 = nullptr;
+      void* d1 = nullptr;
+      napi_value ab0, ab1;
+      double blend = 0.0;
+      napi_get_value_double(env, argv[2], &blend);
+      if (napi_get_typedarray_info(env, argv[0], &t0, &len0, &d0, &ab0, &off0) == napi_ok &&
+          napi_get_typedarray_info(env, argv[1], &t1, &len1, &d1, &ab1, &off1) == napi_ok &&
+          t0 == napi_int32_array && t1 == napi_float32_array && len0 >= 2 && len0 <= 5 && len1 > 0 && blend > 0.0) {
+        const int32_t* s_ptr = static_cast<const int32_t*>(d0);
+        const float* p_ptr = static_cast<const float*>(d1);
+        thor::g_stage2_nnue_buf.assign(p_ptr, p_ptr + len1);
+        thor::g_stage2_nnue.n_layers = static_cast<int>(len0) - 1;
+        for (size_t k = 0; k < len0; ++k) thor::g_stage2_nnue.sizes[k] = s_ptr[k];
+        thor::g_stage2_nnue.params = thor::g_stage2_nnue_buf.data();
+        thor::g_stage2_nnue.total_params = static_cast<int>(len1);
+        thor::g_stage2_nnue.blend = 1.0;
+        thor::g_stage2_nnue.enabled = true;
+        thor::g_stage2_blend = std::clamp(blend, 0.0, 1.0);
+      }
+    }
+  }
+  napi_value res;
+  napi_get_boolean(env, thor::g_stage2_nnue.enabled && thor::g_stage2_blend > 0.0, &res);
+  return res;
+}
+
+static napi_value napi_v7_forward(napi_env env, napi_callback_info info) {
+  size_t argc = 4;
+  napi_value args[4];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  double* st_ptr = nullptr; size_t st_len = 0;
+  float* w_ptr = nullptr; size_t w_len = 0;
+  int32_t* cfg_ptr = nullptr; size_t cfg_len = 0;
+  int32_t team = 1;
+  if (!get_f64_ptr(env, args[0], &st_ptr, &st_len) ||
+      !get_f32_ptr(env, args[1], &w_ptr, &w_len) ||
+      !get_i32_ptr(env, args[2], &cfg_ptr, &cfg_len) || cfg_len < 5) {
+    napi_throw_type_error(env, nullptr, "Invalid arguments in v7Forward");
+    return nullptr;
+  }
+  napi_get_value_int32(env, args[3], &team);
+
+  const int v_bins = (cfg_len >= 6 && cfg_ptr[5] > 0) ? cfg_ptr[5] : 1;
+  const bool v8_g = (cfg_len >= 7 && cfg_ptr[6] != 0);
+  const thor::V7NetCPP net = thor::V7NetCPP::from_weights(
+      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g);
+  if (!net.enabled) {
+    napi_throw_error(env, nullptr, "Invalid V7NetCPP weights or config");
+    return nullptr;
+  }
+  const thor::State st = thor::unpack_state(st_ptr, st_len);
+  float obs[thor::V7NetCPP::OBS_FLAT];
+  thor::V7NetCPP::encode_obs_v7(st, team, obs, net.v8_geom);
+  thor::V7NetCPP::Output out{};
+  net.forward_obs(obs, out, true);
+
+  napi_value obj;
+  napi_create_object(env, &obj);
+  auto mk_f32 = [&](const float* src, size_t n) {
+    napi_value ab, ta;
+    void* dst = nullptr;
+    napi_create_arraybuffer(env, n * sizeof(float), &dst, &ab);
+    napi_create_typedarray(env, napi_float32_array, n, ab, 0, &ta);
+    std::memcpy(dst, src, n * sizeof(float));
+    return ta;
+  };
+  napi_set_named_property(env, obj, "obs", mk_f32(obs, thor::V7NetCPP::OBS_FLAT));
+  napi_set_named_property(env, obj, "move_logits", mk_f32(out.move_logits, 3 * thor::V7NetCPP::MOVE_BINS));
+  napi_set_named_property(env, obj, "tgt_logits", mk_f32(out.tgt_logits, 3 * thor::V7NetCPP::TGT_BINS));
+  napi_set_named_property(env, obj, "lead_logits", mk_f32(out.lead_logits, 3 * thor::V7NetCPP::LEAD_BINS));
+  napi_set_named_property(env, obj, "wep_logits", mk_f32(out.wep_logits, 3 * thor::V7NetCPP::WEP_BINS));
+  napi_set_named_property(env, obj, "pooled", mk_f32(out.pooled, net.d_model));
+  napi_value val_v;
+  napi_create_double(env, static_cast<double>(out.value), &val_v);
+  napi_set_named_property(env, obj, "value", val_v);
+
+  napi_value oa, ea;
+  napi_create_array_with_length(env, 3, &oa);
+  napi_create_array_with_length(env, 3, &ea);
+  for (int k = 0; k < 3; ++k) {
+    napi_value b1, b2;
+    napi_get_boolean(env, out.own_alive[k], &b1);
+    napi_get_boolean(env, out.enemy_alive[k], &b2);
+    napi_set_element(env, oa, k, b1);
+    napi_set_element(env, ea, k, b2);
+  }
+  napi_set_named_property(env, obj, "own_alive", oa);
+  napi_set_named_property(env, obj, "enemy_alive", ea);
+  return obj;
+}
+
+// v7SampleK(stateF64, v7WeightsF32, v7CfgI32, team, k, temp, seed)
+static napi_value napi_v7_sample_k(napi_env env, napi_callback_info info) {
+  size_t argc = 7;
+  napi_value args[7];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  double* st_ptr = nullptr; size_t st_len = 0;
+  float* w_ptr = nullptr; size_t w_len = 0;
+  int32_t* cfg_ptr = nullptr; size_t cfg_len = 0;
+  int32_t team = 1, k_samples = 4, seed = 1;
+  double temp = 1.0;
+  if (!get_f64_ptr(env, args[0], &st_ptr, &st_len) ||
+      !get_f32_ptr(env, args[1], &w_ptr, &w_len) ||
+      !get_i32_ptr(env, args[2], &cfg_ptr, &cfg_len) || cfg_len < 5) {
+    napi_throw_type_error(env, nullptr, "Invalid arguments in v7SampleK");
+    return nullptr;
+  }
+  napi_get_value_int32(env, args[3], &team);
+  napi_get_value_int32(env, args[4], &k_samples);
+  napi_get_value_double(env, args[5], &temp);
+  napi_get_value_int32(env, args[6], &seed);
+  k_samples = std::max(1, std::min(32, k_samples));
+
+  const int v_bins = (cfg_len >= 6 && cfg_ptr[5] > 0) ? cfg_ptr[5] : 1;
+  const bool v8_g = (cfg_len >= 7 && cfg_ptr[6] != 0);
+  const thor::V7NetCPP net = thor::V7NetCPP::from_weights(
+      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g);
+  if (!net.enabled) {
+    napi_throw_error(env, nullptr, "Invalid V7NetCPP weights or config");
+    return nullptr;
+  }
+  const thor::State st = thor::unpack_state(st_ptr, st_len);
+  thor::V7NetCPP::Output out{};
+  net.forward_state(st, team, out, false);
+
+  thor::Rng rng(static_cast<uint32_t>(seed));
+  static constexpr double TEMP_LADDER[5] = {0.0, 0.70, 1.05, 1.40, 1.75};
+
+  napi_value plans_ab, plans_ta, acts_ab, acts_ta;
+  void *plans_data = nullptr, *acts_data = nullptr;
+  napi_create_arraybuffer(env, k_samples * 21 * sizeof(double), &plans_data, &plans_ab);
+  napi_create_typedarray(env, napi_float64_array, k_samples * 21, plans_ab, 0, &plans_ta);
+  napi_create_arraybuffer(env, k_samples * 12 * sizeof(int32_t), &acts_data, &acts_ab);
+  napi_create_typedarray(env, napi_int32_array, k_samples * 12, acts_ab, 0, &acts_ta);
+
+  double* plans_out = static_cast<double*>(plans_data);
+  int32_t* acts_out = static_cast<int32_t*>(acts_data);
+  for (int i = 0; i < k_samples; ++i) {
+    const double t_eff = (i == 0) ? 0.0 : (temp * TEMP_LADDER[std::min(i, 4)]);
+    int acts[3][4];
+    net.sample_action_ar(out, t_eff, (t_eff > 1e-4) ? &rng : nullptr, acts);
+    for (int s = 0; s < 3; ++s) {
+      for (int c = 0; c < 4; ++c) acts_out[i * 12 + s * 4 + c] = acts[s][c];
+    }
+    const thor::TeamPlan tp = thor::V7NetCPP::actions_to_plan(st, team, acts, net.v8_geom);
+    thor::pack_team_plan(tp, plans_out + i * 21);
+  }
+
+  napi_value obj, val_v;
+  napi_create_object(env, &obj);
+  napi_create_double(env, static_cast<double>(out.value), &val_v);
+  napi_set_named_property(env, obj, "plans", plans_ta);
+  napi_set_named_property(env, obj, "actions", acts_ta);
+  napi_set_named_property(env, obj, "value", val_v);
+  return obj;
+}
+
+// runSuperHybridV7(stateF64, seedsMyF64, seedsOppF64, weightsF64, nnSizesI32, nnParamsF32, nnBlend,
+//                  v7WeightsF32, v7CfgI32, as2WeightsF32, ensBlend, asValueBlend, h2Weight,
+//                  team, budgetMs, seed, popSize, topK, threads, flags)
+static napi_value napi_run_super_hybrid_v7(napi_env env, napi_callback_info info) {
+  size_t argc = 20;
+  napi_value args[20];
+  napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
+
+  double *st_ptr = nullptr, *my_ptr = nullptr, *opp_ptr = nullptr, *w_ptr = nullptr;
+  size_t st_len = 0, my_len = 0, opp_len = 0, w_len = 0;
+  int32_t *nn_sizes_ptr = nullptr, *cfg_ptr = nullptr;
+  size_t nn_sizes_len = 0, cfg_len = 0;
+  float *nn_params_ptr = nullptr, *v7_ptr = nullptr, *as2_ptr = nullptr;
+  size_t nn_params_len = 0, v7_len = 0, as2_len = 0;
+  double nn_blend = 0.0, ens_blend = 0.0, as_value_blend = 0.45, h2_weight = 0.32, budget_ms = 500.0;
+  int32_t team = 1, seed = 1, pop_size = 28, top_k = 8, threads = 1, flags = 0;
+
+  if (!get_f64_ptr(env, args[0], &st_ptr, &st_len) ||
+      !get_f64_ptr(env, args[1], &my_ptr, &my_len) ||
+      !get_f64_ptr(env, args[2], &opp_ptr, &opp_len) ||
+      !get_f64_ptr(env, args[3], &w_ptr, &w_len) ||
+      !get_f32_ptr(env, args[7], &v7_ptr, &v7_len) ||
+      !get_i32_ptr(env, args[8], &cfg_ptr, &cfg_len) || cfg_len < 5) {
+    napi_throw_type_error(env, nullptr, "Invalid buffers in runSuperHybridV7");
+    return nullptr;
+  }
+
+  napi_get_value_double(env, args[6], &nn_blend);
+  thor::NnueNet nn{};
+  if (nn_blend > 0.0 && get_i32_ptr(env, args[4], &nn_sizes_ptr, &nn_sizes_len) &&
+      get_f32_ptr(env, args[5], &nn_params_ptr, &nn_params_len) && nn_sizes_len >= 2 && nn_params_len > 0) {
+    nn.enabled = true;
+    nn.n_layers = static_cast<int>(nn_sizes_len) - 1;
+    for (size_t i = 0; i < nn_sizes_len && i < 5; ++i) nn.sizes[i] = nn_sizes_ptr[i];
+    nn.params = nn_params_ptr;
+    nn.total_params = static_cast<int>(nn_params_len);
+    nn.blend = nn_blend;
+  }
+
+  thor::AlphaStarNetCPP as_net2{};
+  if (get_f32_ptr(env, args[9], &as2_ptr, &as2_len) && as2_len >= thor::AlphaStarNetCPP::EXPECTED_LEN) {
+    as_net2 = thor::AlphaStarNetCPP::from_weights(as2_ptr, as2_len);
+  }
+  napi_get_value_double(env, args[10], &ens_blend);
+  napi_get_value_double(env, args[11], &as_value_blend);
+  napi_get_value_double(env, args[12], &h2_weight);
+  napi_get_value_int32(env, args[13], &team);
+  napi_get_value_double(env, args[14], &budget_ms);
+  napi_get_value_int32(env, args[15], &seed);
+  napi_get_value_int32(env, args[16], &pop_size);
+  napi_get_value_int32(env, args[17], &top_k);
+  napi_get_value_int32(env, args[18], &threads);
+  napi_get_value_int32(env, args[19], &flags);
+  threads = std::max(1, std::min(16, threads));
+
+  const int v_bins = (cfg_len >= 6 && cfg_ptr[5] > 0) ? cfg_ptr[5] : 1;
+  const bool v8_g = (cfg_len >= 7 && cfg_ptr[6] != 0);
+  const thor::V7NetCPP v7_net = thor::V7NetCPP::from_weights(
+      v7_ptr, v7_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g);
+  if (!v7_net.enabled) {
+    napi_throw_error(env, nullptr, "Invalid V7NetCPP weights or config in runSuperHybridV7");
+    return nullptr;
+  }
+
+  const int enemy_team = (team == 1) ? 2 : 1;
+  const thor::State base_st = thor::unpack_state(st_ptr, st_len);
+  const thor::EvalWeights w = {
+    w_ptr[0], w_ptr[1], w_ptr[2], w_ptr[3], w_ptr[4],
+    w_ptr[5], w_ptr[6], w_ptr[7], w_ptr[8], w_ptr[9]
+  };
+
+  const int n_my_seeds = static_cast<int>(my_len / 21);
+  const int n_opp_seeds = static_cast<int>(opp_len / 21);
+  std::vector<thor::TeamPlan> my_seeds, opp_pool;
+  for (int i = 0; i < n_my_seeds; ++i) {
+    auto p = thor::unpack_team_plan(my_ptr + i * 21, team);
+    thor::sanitize_team_plan(base_st, team, p);
+    my_seeds.push_back(p);
+  }
+  for (int i = 0; i < n_opp_seeds; ++i) {
+    auto p = thor::unpack_team_plan(opp_ptr + i * 21, enemy_team);
+    thor::sanitize_team_plan(base_st, enemy_team, p);
+    opp_pool.push_back(p);
+  }
+
+  auto res = thor::run_super_hybrid_search(
+      base_st, team, my_seeds, opp_pool, v7_net, as_net2, ens_blend,
+      as_value_blend, h2_weight, budget_ms, seed, pop_size, top_k, threads, flags,
+      [&](const thor::State& s) { return thor::evaluate_state_cpp(s, team, w, nn); },
+      [&](thor::State& s, const thor::Move combined[7]) { thor::resolve_turn(s, combined); },
+      [&](const thor::State& s, int tm, thor::TeamPlan& p) { thor::sanitize_team_plan(s, tm, p); },
+      [&](const thor::TeamPlan& p1, const thor::TeamPlan& p2, thor::Move out[7]) { thor::combine_moves(p1, p2, out); },
+      [&](const thor::State& s, int tm, const thor::TeamPlan& p, double sp, double sa, thor::Rng& r) {
+        return thor::mutate_plan(s, tm, p, sp, sa, r);
+      },
+      [&](const thor::TeamPlan& p1, const thor::TeamPlan& p2, thor::Rng& r) {
+        return thor::crossover_plan(p1, p2, r);
+      });
+
+  napi_value out_obj;
+  napi_create_object(env, &out_obj);
+
+  napi_value plans_ab, plans_ta;
+  void* plans_data = nullptr;
+  napi_create_arraybuffer(env, res.top_k * 21 * sizeof(double), &plans_data, &plans_ab);
+  napi_create_typedarray(env, napi_float64_array, res.top_k * 21, plans_ab, 0, &plans_ta);
+  double* plans_out = static_cast<double*>(plans_data);
+  for (int i = 0; i < res.top_k; ++i) {
+    thor::pack_team_plan(res.plans[i], plans_out + i * 21);
+  }
+
+  const size_t mat_len = static_cast<size_t>(res.top_k * res.top_m);
+  napi_value mat_ab, mat_ta;
+  void* mat_data = nullptr;
+  napi_create_arraybuffer(env, mat_len * sizeof(double), &mat_data, &mat_ab);
+  napi_create_typedarray(env, napi_float64_array, mat_len, mat_ab, 0, &mat_ta);
+  std::memcpy(mat_data, res.matrix.data(), mat_len * sizeof(double));
+
+  napi_value tk_v, tm_v, ev_v, asev_v;
+  napi_create_int32(env, res.top_k, &tk_v);
+  napi_create_int32(env, res.top_m, &tm_v);
+  napi_create_int32(env, res.evals, &ev_v);
+  napi_create_int32(env, res.as_evals, &asev_v);
+  napi_set_named_property(env, out_obj, "plans", plans_ta);
+  napi_set_named_property(env, out_obj, "matrix", mat_ta);
+  napi_set_named_property(env, out_obj, "topK", tk_v);
+  napi_set_named_property(env, out_obj, "topM", tm_v);
+  napi_set_named_property(env, out_obj, "evals", ev_v);
+  napi_set_named_property(env, out_obj, "asEvals", asev_v);
+  return out_obj;
+}
+
 static napi_value Init(napi_env env, napi_value exports) {
   napi_property_descriptor props[] = {
     {"simulateTurn", nullptr, napi_simulate_turn, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -3598,14 +4121,19 @@ static napi_value Init(napi_env env, napi_value exports) {
     {"runDoubleOracleAlphaStar", nullptr, napi_run_double_oracle_alphastar, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"runSuperHybridAlphaStar", nullptr, napi_run_super_hybrid_alphastar, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"runSuperHybridV6", nullptr, napi_run_super_hybrid_v6, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"runSuperHybridV7", nullptr, napi_run_super_hybrid_v7, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"runSmMctsAlphaStar", nullptr, napi_run_sm_mcts_alphastar, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"testRmPlusMatrix", nullptr, napi_test_rm_plus_matrix, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"alphastarForward", nullptr, napi_alphastar_forward, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"v6Forward", nullptr, napi_v6_forward, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"v6SampleK", nullptr, napi_v6_sample_k, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"v6PredictQMatrix", nullptr, napi_v6_predict_q_matrix, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"v7Forward", nullptr, napi_v7_forward, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"v7SampleK", nullptr, napi_v7_sample_k, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"evalMatrix", nullptr, napi_eval_matrix, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"runSmMcts", nullptr, napi_run_sm_mcts, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"setFastRolloutPolicy", nullptr, napi_set_fast_rollout_policy, nullptr, nullptr, nullptr, napi_default, nullptr},
+    {"setStage2Nnue", nullptr, napi_set_stage2_nnue, nullptr, nullptr, nullptr, napi_default, nullptr},
   };
   napi_define_properties(env, exports, sizeof(props) / sizeof(props[0]), props);
   return exports;

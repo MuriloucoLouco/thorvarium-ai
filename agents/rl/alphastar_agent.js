@@ -9,6 +9,8 @@ const {
   run_super_hybrid_alphastar_native,
   run_sm_mcts_alphastar_native,
   alphastar_forward_native,
+  set_fast_rollout_policy_native,
+  set_stage2_nnue_native,
 } = require('../../engine/native/index.js');
 const {
   DEFAULT_WEIGHTS,
@@ -473,6 +475,10 @@ function create_super_hybrid_agent({
   adaptive_time = true,
   flags = SH_FLAG_AR_TURN2 | SH_FLAG_NASH_PRUNE,
   use_tactical_seeds = false,
+  use_gm_seeds = false,
+  fast_policy_path = null,
+  stage2_nnue_path = null,
+  stage2_blend = 0.0,
 } = {}) {
   const net = load_alphastar_net(model_path);
   const net2 = model_path_2 && fs.existsSync(model_path_2) ? load_alphastar_net(model_path_2) : null;
@@ -484,6 +490,21 @@ function create_super_hybrid_agent({
     nn_sizes = mlp.sizes;
     nn_params = mlp.get_flat_params();
   }
+  let fast_pol_params = null;
+  if (fast_policy_path && fs.existsSync(fast_policy_path)) {
+    const fp = JSON.parse(fs.readFileSync(fast_policy_path, 'utf8'));
+    if (Array.isArray(fp.params) && fp.params.length === 9048) {
+      fast_pol_params = Float32Array.from(fp.params);
+    }
+  }
+  let s2_sizes = null;
+  let s2_params = null;
+  if (stage2_blend > 0 && stage2_nnue_path && fs.existsSync(stage2_nnue_path)) {
+    const d2 = JSON.parse(fs.readFileSync(stage2_nnue_path, 'utf8'));
+    const m2 = CompactMLP.fromJSON(d2.network || d2);
+    s2_sizes = Int32Array.from(m2.sizes);
+    s2_params = m2.get_flat_params();
+  }
 
   return {
     name,
@@ -493,6 +514,8 @@ function create_super_hybrid_agent({
       return choose_alphastar_loadout(equipe, r, evolved_loadouts);
     },
     plan_turn(eng, team, { time_budget_ms = 500, match_budget_remaining_ms = null, seed = 1, rng } = {}) {
+      set_fast_rollout_policy_native(fast_pol_params);
+      set_stage2_nnue_native(s2_sizes, s2_params, stage2_blend);
       const r = rng || mulberry32(seed || 1);
       const enemy_team = team === 1 ? 2 : 1;
 
@@ -548,7 +571,7 @@ function create_super_hybrid_agent({
       }
       if (use_tactical_seeds) {
         const { generate_surgical_tactical_seeds } = require('../search/surgical_seeds.js');
-        my_extra.push(...generate_surgical_tactical_seeds(eng, team));
+        my_extra.push(...generate_surgical_tactical_seeds(eng, team, { grandmaster: use_gm_seeds }));
       }
 
       const my_heur = generate_candidates(eng, team, 4, r, eff_weights);

@@ -23,6 +23,7 @@ static constexpr int32_t SH_FLAG_NNUE_4X4      = 1 << 6; // NNUE-screened 4x4 Tu
 static constexpr int32_t SH_FLAG_WIDE_500      = 1 << 7; // Wider opp_pool (16) for 5.3x faster 500ms Stage-1 engine
 static constexpr int32_t SH_FLAG_DEEP_H4       = 1 << 8; // Fast 4-turn continuous tactical physics+NNUE rollouts (Stage 2C)
 static constexpr int32_t SH_FLAG_CONT_H2_NASH  = 1 << 9; // Continuous 4x4 Turn-2 Mini-Nash + H=4 continuation (0 discrete bins!)
+static constexpr int32_t SH_FLAG_GM_POLISH     = 1 << 10; // Stage-1 per-ship aim (tx,ty) + target-switch coordinate polish (Etapa 1.3)
 
 struct SuperHybridResult {
   std::vector<TeamPlan> plans;
@@ -71,6 +72,7 @@ inline SuperHybridResult run_super_hybrid_search(
   const bool use_wide_500 = (flags & SH_FLAG_WIDE_500) != 0;
   const bool use_deep_h4 = (flags & SH_FLAG_DEEP_H4) != 0;
   const bool use_cont_h2_nash = (flags & SH_FLAG_CONT_H2_NASH) != 0;
+  const bool use_gm_polish = (flags & SH_FLAG_GM_POLISH) != 0;
 
   Rng rng(static_cast<uint32_t>(seed));
   const auto t0 = std::chrono::steady_clock::now();
@@ -259,6 +261,34 @@ inline SuperHybridResult run_super_hybrid_search(
           evals += static_cast<int>(opp_pool.size());
           if (f > cur_fit + 1.0) { cur = cand; cur_fit = f; }
         }
+        // Etapa 1.3: Per-ship aim polish (tx,ty ±28px) + coordinated target switching (Finish Kill / anti-overkill)
+        if (use_gm_polish && elapsed_ms() < budget_ms * 0.86) {
+          static constexpr double aim_dx[4] = {28.0, -28.0, 0.0, 0.0};
+          static constexpr double aim_dy[4] = {0.0, 0.0, 28.0, -28.0};
+          for (int d = 0; d < 4; ++d) {
+            TeamPlan cand = cur;
+            cand.m[slot].tx += aim_dx[d];
+            cand.m[slot].ty += aim_dy[d];
+            sanitize_plan_fn(base_st, team, cand);
+            const double f = eval_my_fast(cand);
+            evals += static_cast<int>(opp_pool.size());
+            if (f > cur_fit + 1.0) { cur = cand; cur_fit = f; }
+          }
+          const int opp_base = (team == 1) ? 4 : 1;
+          for (int e = 0; e < 3; ++e) {
+            const Ship& es = base_st.ships[opp_base + e];
+            if (!es.alive) continue;
+            const double ex = es.cloaked ? es.prev_x : es.x;
+            const double ey = es.cloaked ? es.prev_y : es.y;
+            TeamPlan cand = cur;
+            cand.m[slot].tx = ex + es.prev_dx * 0.5;
+            cand.m[slot].ty = ey + es.prev_dy * 0.5;
+            sanitize_plan_fn(base_st, team, cand);
+            const double f = eval_my_fast(cand);
+            evals += static_cast<int>(opp_pool.size());
+            if (f > cur_fit + 1.0) { cur = cand; cur_fit = f; }
+          }
+        }
       }
       pop[pi] = {cur, cur_fit};
     }
@@ -389,29 +419,131 @@ inline SuperHybridResult run_super_hybrid_search(
       continue;
     }
 
-    as_net.forward_state_pair(sim1, team, out1_my_cache[idx], enemy_team, out1_opp_cache[idx], do_h2_cfg);
-    out1_valid[idx] = 1;
-    as_evals += 2;
+    const bool use_s2_nnue = g_stage2_nnue.enabled && g_stage2_blend > 0.0;
+    const bool need_as_fwd = do_h2_cfg || !use_s2_nnue || g_stage2_blend < 0.999;
 
-    double v1_as = 0.5 * (static_cast<double>(out1_my_cache[idx].value) - static_cast<double>(out1_opp_cache[idx].value)) * 1800.0;
-    if (use_ens_val) {
-      Net2Out e_my{}, e_opp{};
-      as_net2.forward_state_pair(sim1, team, e_my, enemy_team, e_opp, false);
+    double v1_as = 0.0;
+    if (need_as_fwd) {
+      as_net.forward_state_pair(sim1, team, out1_my_cache[idx], enemy_team, out1_opp_cache[idx], do_h2_cfg);
+      out1_valid[idx] = 1;
       as_evals += 2;
-      const double v1_as2 = 0.5 * (static_cast<double>(e_my.value) - static_cast<double>(e_opp.value)) * 1800.0;
-      v1_as = (1.0 - ens_blend) * v1_as + ens_blend * v1_as2;
+      v1_as = 0.5 * (static_cast<double>(out1_my_cache[idx].value) - static_cast<double>(out1_opp_cache[idx].value)) * 1800.0;
+      if (use_ens_val) {
+        Net2Out e_my{}, e_opp{};
+        as_net2.forward_state_pair(sim1, team, e_my, enemy_team, e_opp, false);
+        as_evals += 2;
+        const double v1_as2 = 0.5 * (static_cast<double>(e_my.value) - static_cast<double>(e_opp.value)) * 1800.0;
+        v1_as = (1.0 - ens_blend) * v1_as + ens_blend * v1_as2;
+      }
+    }
+    if (use_s2_nnue) {
+      double v_s2 = 0.0;
+      if (g_stage2_nnue.sizes[0] == 116) {
+        float f_my[116], f_op[116];
+        extract_features_116_cpp(sim1, team, f_my);
+        extract_features_116_cpp(sim1, enemy_team, f_op);
+        v_s2 = 0.5 * (static_cast<double>(g_stage2_nnue.forward(f_my)) -
+                      static_cast<double>(g_stage2_nnue.forward(f_op))) * 1800.0;
+      } else if (g_stage2_nnue.sizes[0] == 80) {
+        float f_my[80], f_op[80];
+        extract_features_v3(sim1, team, f_my);
+        extract_features_v3(sim1, enemy_team, f_op);
+        v_s2 = 0.5 * (static_cast<double>(g_stage2_nnue.forward(f_my)) -
+                      static_cast<double>(g_stage2_nnue.forward(f_op))) * 1800.0;
+      }
+      v1_as = need_as_fwd ? ((1.0 - g_stage2_blend) * v1_as + g_stage2_blend * v_s2) : v_s2;
     }
     const double s1 = (1.0 - v1_blend) * v1_tac + v1_blend * v1_as;
     score1_cache[idx] = s1;
     mat_buf[idx] = s1;
   }
 
-  // Stage 2C (Experiment E2 & E3): Fast Continuous Multi-Turn Physics+NNUE Rollouts (H=4) or Continuous 4x4 Turn-2 Mini-Nash
+  // Stage 2C (Experiment E2 & E3 & Phase 4): Fast Continuous Multi-Turn Physics+NNUE Rollouts (H=4/5) or Continuous 4x4 Turn-2 Mini-Nash
   if ((use_deep_h4 || use_cont_h2_nash) && elapsed_ms() < budget_ms * 0.94) {
     auto make_cont_rollout_plan = [&](const State& st, int tm, int rep, Rng& lrng) {
       TeamPlan tp{};
       const int base_id = (tm == 1) ? 1 : 4;
       const int opp_base = (tm == 1) ? 4 : 1;
+
+      if (g_fast_policy.enabled) {
+        float feat[116];
+        float act[24];
+        extract_features_116_cpp(st, tm, feat);
+        g_fast_policy.forward(feat, act);
+
+        // Mild structured jitter for rep > 0 to sample diverse trajectories
+        if (rep > 0) {
+          const float j_scale = (rep == 1) ? 0.22f : 0.35f;
+          for (int k = 0; k < 3; ++k) {
+            act[k * 8 + 0] += static_cast<float>((lrng.next() - 0.5) * 2.0 * j_scale);
+            act[k * 8 + 1] += static_cast<float>((lrng.next() - 0.5) * 2.0 * j_scale);
+            act[k * 8 + 5] += static_cast<float>((lrng.next() - 0.5) * 2.0 * j_scale);
+            act[k * 8 + 6] += static_cast<float>((lrng.next() - 0.5) * 2.0 * j_scale);
+            if (rep >= 2) {
+              act[k * 8 + 2] += static_cast<float>((lrng.next() - 0.5) * 0.9);
+              act[k * 8 + 3] += static_cast<float>((lrng.next() - 0.5) * 0.9);
+              act[k * 8 + 4] += static_cast<float>((lrng.next() - 0.5) * 0.9);
+            }
+          }
+        }
+
+        const double flip = (tm == 2) ? -1.0 : 1.0;
+        int own_idx[3] = {base_id, base_id + 1, base_id + 2};
+        int opp_idx[3] = {opp_base, opp_base + 1, opp_base + 2};
+        auto key_hp = [&](int id) { return st.ships[id].alive ? st.ships[id].hp : -1.0; };
+        auto sort3 = [&](int a[3]) {
+          if (key_hp(a[0]) < key_hp(a[1])) std::swap(a[0], a[1]);
+          if (key_hp(a[1]) < key_hp(a[2])) std::swap(a[1], a[2]);
+          if (key_hp(a[0]) < key_hp(a[1])) std::swap(a[0], a[1]);
+        };
+        sort3(own_idx);
+        sort3(opp_idx);
+
+        for (int k = 0; k < 3; ++k) {
+          const int sid = own_idx[k];
+          const int slot = sid - base_id;
+          const Ship& s = st.ships[sid];
+          tp.m[slot].ship_id = sid;
+          if (!s.alive) { tp.m[slot].present = false; continue; }
+          tp.m[slot].present = true;
+          if (s.disabled) {
+            tp.m[slot] = {sid, s.x, s.y, s.rotation, W_NONE, s.x, s.y, true};
+            continue;
+          }
+          const float* a = act + k * 8;
+          double dx_n = FastRolloutPolicyCpp::fast_tanh_f(a[0]);
+          double dy_n = FastRolloutPolicyCpp::fast_tanh_f(a[1]);
+          const double nrm = std::sqrt(dx_n * dx_n + dy_n * dy_n);
+          if (nrm > 1.0) { dx_n /= nrm; dy_n /= nrm; }
+          tp.m[slot].x = std::clamp(std::rint(s.x + dx_n * s.speed * flip), ARENA_MIN_X, ARENA_MAX_X);
+          tp.m[slot].y = std::clamp(std::rint(s.y + dy_n * s.speed * flip), ARENA_MIN_Y, ARENA_MAX_Y);
+
+          int best_j = -1;
+          float best_l = -1e9f;
+          for (int j = 0; j < 3; ++j) {
+            if (st.ships[opp_idx[j]].alive && a[2 + j] > best_l) { best_l = a[2 + j]; best_j = j; }
+          }
+          double tx = ARENA_MIN_X + ARENA_WIDTH * 0.5;
+          double ty = ARENA_MIN_Y + ARENA_HEIGHT * 0.5;
+          if (best_j >= 0) {
+            const Ship& e = st.ships[opp_idx[best_j]];
+            const double ex = e.cloaked ? e.prev_x : e.x;
+            const double ey = e.cloaked ? e.prev_y : e.y;
+            const double lx = FastRolloutPolicyCpp::fast_tanh_f(a[5]) * 220.0 * flip;
+            const double ly = FastRolloutPolicyCpp::fast_tanh_f(a[6]) * 220.0 * flip;
+            tx = std::clamp(std::rint(ex + lx), ARENA_MIN_X, ARENA_MAX_X);
+            ty = std::clamp(std::rint(ey + ly), ARENA_MIN_Y, ARENA_MAX_Y);
+          }
+          tp.m[slot].tx = tx;
+          tp.m[slot].ty = ty;
+          int arma = (a[7] >= 0.0f) ? s.arma1 : s.arma2;
+          if (arma == W_CLOAK && !s.can_cloak) arma = (a[7] >= 0.0f) ? s.arma2 : s.arma1;
+          tp.m[slot].arma = arma;
+        }
+        sanitize_plan_fn(st, tm, tp);
+        return tp;
+      }
+
       const double strafe_dir = (rep == 0) ? 1.15 : ((rep == 1) ? -1.15 : 0.45);
       const double lead = (rep == 2) ? 0.35 : 0.18;
       for (int k = 0; k < 3; ++k) {
@@ -549,14 +681,15 @@ inline SuperHybridResult run_super_hybrid_search(
       Rng lrng(static_cast<uint32_t>(seed * 197 + idx * 31 + 13));
       double sum_h4 = 0.0;
       constexpr int REPS = 3;
-      constexpr int EXTRA_TURNS = 3; // Turn 1 + 3 extra = H=4 depth!
+      const int extra_turns = g_fast_policy.enabled ? 4 : 3; // H=5 with trained FastRolloutPolicy, H=4 heuristic
+      const double disc_step = g_fast_policy.enabled ? 0.99 : 0.96;
       for (int rep = 0; rep < REPS; ++rep) {
         State sim = sim1_cache[idx];
-        double disc = 0.96;
+        double disc = disc_step;
         double val = 0.0;
         bool term = false;
         Move combined[7];
-        for (int t = 0; t < EXTRA_TURNS; ++t) {
+        for (int t = 0; t < extra_turns; ++t) {
           TeamPlan p_my = make_cont_rollout_plan(sim, team, rep, lrng);
           TeamPlan p_op = make_cont_rollout_plan(sim, enemy_team, (rep + 1) % REPS, lrng);
           if (team == 1) combine_moves_fn(p_my, p_op, combined);
@@ -569,7 +702,7 @@ inline SuperHybridResult run_super_hybrid_search(
             term = true;
             break;
           }
-          disc *= 0.96;
+          disc *= disc_step;
         }
         if (!term) val = disc * eval_tac_fn(sim);
         sum_h4 += val;
