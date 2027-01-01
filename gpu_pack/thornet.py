@@ -1,12 +1,10 @@
 """
-Unified ThorNet architecture (supports both v7 scalar-tanh value and v8 HL-Gauss 51-bin value).
-
-Architecture:
-  - Input:  [B, 12, 24] entity tokens (3 own ships + 3 enemy ships + 5 asteroids + 1 black hole)
-  - Trunk:  Linear(24 -> D) + LayerNorm + GELU + slot_emb -> N x Pre-LN Multi-Head Self-Attention
-  - Policy: Autoregressive 3-ship decoder (Ship 0 -> Ship 1 -> Ship 2) with cumulative context ctx:
-              move (33 polar bins), target (3 HP-sorted enemies), lead (9 radial 85px offsets), weapon (2)
-  - Value:  Scalar tanh (value_bins == 1, v7) OR HL-Gauss categorical distribution (value_bins == 51, v8)
+Unified ThorNet architecture supporting:
+  - v7: Entity Transformer + Autoregressive 3-ship multimodal policy + scalar tanh value
+  - v8: + HL-Gauss 51-bin value distribution + C1 asteroid AABB geometry
+  - v9: + Pairwise Edge-Biased Relational Attention (12x12x10 geometry & k>=1 asteroid LOS),
+        masked active-token pooling, medium (~585k) preset, and training-only KataGo-style
+        auxiliary physics/opponent-modeling heads (excluded from .bin export -> 0 ms CPU cost).
 """
 import json
 import math
@@ -18,15 +16,31 @@ import torch.nn.functional as F
 
 TOKENS = 12
 FEAT_DIM = 24
+EDGE_DIM = 10
+EDGE_HID = 32
 MOVE_BINS = 33
 TGT_BINS = 3
 LEAD_BINS = 9
 WEP_BINS = 2
 
+ARENA_HW = 310.0  # ARENA_WIDTH / 2 (620 / 2)
+ARENA_HH = 235.0  # ARENA_HEIGHT / 2 (470 / 2)
+ARENA_DIAG = 778.0
+GRENADE_RADIUS = 70.0
+EMP_RADIUS = 110.0
+
 PRESETS = {
-    "fast":  dict(d_model=96,  n_layers=2, n_heads=4, ff_dim=256, coord_dim=64),
-    "large": dict(d_model=192, n_layers=4, n_heads=6, ff_dim=512, coord_dim=96),
+    "fast":   dict(d_model=96,  n_layers=2, n_heads=4, ff_dim=256, coord_dim=64),
+    "medium": dict(d_model=144, n_layers=3, n_heads=6, ff_dim=384, coord_dim=80),
+    "large":  dict(d_model=192, n_layers=4, n_heads=6, ff_dim=512, coord_dim=96),
 }
+
+# Static 12x12 relation-type matrix: +1 ally-ally / enemy-enemy, -1 ally-enemy, 0 obstacle
+_REL_MAT = torch.zeros((TOKENS, TOKENS), dtype=torch.float32)
+_REL_MAT[0:3, 0:3] = 1.0
+_REL_MAT[3:6, 3:6] = 1.0
+_REL_MAT[0:3, 3:6] = -1.0
+_REL_MAT[3:6, 0:3] = -1.0
 
 
 def hl_gauss_targets(values: torch.Tensor, n_bins: int = 51, sigma: float = 0.04) -> torch.Tensor:
@@ -37,6 +51,77 @@ def hl_gauss_targets(values: torch.Tensor, n_bins: int = 51, sigma: float = 0.04
     cdf = 0.5 * (1.0 + torch.erf((edges.unsqueeze(0) - v) * inv_s))
     probs = (cdf[:, 1:] - cdf[:, :-1]).clamp_min(1e-8)
     return probs / probs.sum(dim=-1, keepdim=True)
+
+
+def compute_edge_features(obs: torch.Tensor) -> torch.Tensor:
+    """
+    Compute pairwise 12x12x10 relational geometry tensor directly from obs [B, 12, 24].
+    Matches V7NetCPP::compute_edge_features in engine/native/nn/thornet_cpp.hpp exactly.
+    """
+    B = obs.shape[0]
+    device = obs.device
+    active = (obs[:, :, 0] > 0.5).float()  # [B, 12]
+    both_active = active.unsqueeze(2) * active.unsqueeze(1)  # [B, 12, 12]
+
+    x_px = obs[:, :, 5] * ARENA_HW  # [B, 12]
+    y_px = obs[:, :, 6] * ARENA_HH  # [B, 12]
+
+    dx_px = x_px.unsqueeze(1) - x_px.unsqueeze(2)  # [B, 12, 12]: j - i
+    dy_px = y_px.unsqueeze(1) - y_px.unsqueeze(2)  # [B, 12, 12]: j - i
+    dist_px = torch.sqrt(dx_px * dx_px + dy_px * dy_px + 1e-8)
+
+    dx_n = (dx_px / (2.0 * ARENA_HW)) * both_active
+    dy_n = (dy_px / (2.0 * ARENA_HH)) * both_active
+    dist_n = (dist_px / ARENA_DIAG) * both_active
+    inv_d = torch.where(dist_px > 1e-3, 1.0 / dist_px, torch.zeros_like(dist_px))
+    cos_th = (dx_px * inv_d) * both_active
+    sin_th = (dy_px * inv_d) * both_active
+
+    in_gren = ((dist_px <= GRENADE_RADIUS).float()) * both_active
+    in_emp = ((dist_px <= EMP_RADIUS).float()) * both_active
+    rel = _REL_MAT.to(device=device, dtype=obs.dtype).unsqueeze(0).expand(B, -1, -1) * both_active
+
+    # Exact segment-AABB intersection against colliding asteroids k=1..4 (tokens 7..10; token 6 is ast0 which does not collide)
+    los_blocked = torch.zeros((B, TOKENS, TOKENS), device=device, dtype=obs.dtype)
+    ast_act = active[:, 7:11]  # [B, 4]
+    if ast_act.any():
+        ax = x_px[:, 7:11]  # [B, 4]
+        ay = y_px[:, 7:11]
+        ahw = obs[:, 7:11, 3] * ARENA_HW + 6.0  # [B, 4]
+        ahh = obs[:, 7:11, 4] * ARENA_HH + 6.0
+        xmin = (ax - ahw).view(B, 1, 1, 4)
+        xmax = (ax + ahw).view(B, 1, 1, 4)
+        ymin = (ay - ahh).view(B, 1, 1, 4)
+        ymax = (ay + ahh).view(B, 1, 1, 4)
+
+        # Only ship-to-ship pairs (0..5 x 0..5)
+        sx = x_px[:, :6].unsqueeze(2).unsqueeze(-1)  # [B, 6, 1, 1]
+        sy = y_px[:, :6].unsqueeze(2).unsqueeze(-1)
+        sdx = dx_px[:, :6, :6].unsqueeze(-1)  # [B, 6, 6, 1]
+        sdy = dy_px[:, :6, :6].unsqueeze(-1)
+
+        # X slab
+        x_par = sdx.abs() < 1e-6
+        safe_sdx = torch.where(x_par, torch.ones_like(sdx), sdx)
+        tx1 = (xmin - sx) / safe_sdx
+        tx2 = (xmax - sx) / safe_sdx
+        tx_lo = torch.where(x_par, torch.where((sx >= xmin) & (sx <= xmax), torch.zeros_like(tx1), torch.full_like(tx1, 2.0)), torch.minimum(tx1, tx2))
+        tx_hi = torch.where(x_par, torch.where((sx >= xmin) & (sx <= xmax), torch.ones_like(tx1), torch.full_like(tx1, -1.0)), torch.maximum(tx1, tx2))
+
+        # Y slab
+        y_par = sdy.abs() < 1e-6
+        safe_sdy = torch.where(y_par, torch.ones_like(sdy), sdy)
+        ty1 = (ymin - sy) / safe_sdy
+        ty2 = (ymax - sy) / safe_sdy
+        ty_lo = torch.where(y_par, torch.where((sy >= ymin) & (sy <= ymax), torch.zeros_like(ty1), torch.full_like(ty1, 2.0)), torch.minimum(ty1, ty2))
+        ty_hi = torch.where(y_par, torch.where((sy >= ymin) & (sy <= ymax), torch.ones_like(ty1), torch.full_like(ty1, -1.0)), torch.maximum(ty1, ty2))
+
+        tmin = torch.maximum(torch.zeros_like(tx_lo), torch.maximum(tx_lo, ty_lo))
+        tmax = torch.minimum(torch.ones_like(tx_hi), torch.minimum(tx_hi, ty_hi))
+        hit_any = ((tmax >= tmin) & (ast_act.view(B, 1, 1, 4) > 0.5)).any(dim=-1).float()
+        los_blocked[:, :6, :6] = hit_any * both_active[:, :6, :6]
+
+    return torch.stack([dx_n, dy_n, dist_n, cos_th, sin_th, los_blocked, in_gren, in_emp, rel, both_active], dim=-1)
 
 
 class TransformerBlockPreLN(nn.Module):
@@ -52,12 +137,12 @@ class TransformerBlockPreLN(nn.Module):
         self.fc1 = nn.Linear(d_model, ff_dim)
         self.fc2 = nn.Linear(ff_dim, d_model)
 
-    def forward(self, x: torch.Tensor) -> torch.Tensor:
+    def forward(self, x: torch.Tensor, attn_bias: torch.Tensor | None = None) -> torch.Tensor:
         B, T, D = x.shape
         h = self.norm1(x)
         qkv = self.qkv(h).view(B, T, 3, self.n_heads, self.head_dim)
         q, k, v = qkv[:, :, 0].transpose(1, 2), qkv[:, :, 1].transpose(1, 2), qkv[:, :, 2].transpose(1, 2)
-        attn = F.scaled_dot_product_attention(q, k, v)
+        attn = F.scaled_dot_product_attention(q, k, v, attn_mask=attn_bias)
         attn = attn.transpose(1, 2).contiguous().view(B, T, D)
         x = x + self.proj(attn)
         x = x + self.fc2(F.gelu(self.fc1(self.norm2(x))))
@@ -112,6 +197,18 @@ class ThorNet(nn.Module):
         if value_bins > 1:
             self.register_buffer("val_support", torch.linspace(-1.0, 1.0, value_bins), persistent=False)
 
+        if version >= 9:
+            self.edge_fc1 = nn.Linear(EDGE_DIM, EDGE_HID)
+            self.edge_fc2 = nn.Linear(EDGE_HID, n_layers * n_heads)
+            # Training-only auxiliary heads (excluded from .bin export -> 0 ms CPU overhead)
+            self.aux_dmg_head = nn.Linear(d_model, 1)
+            self.aux_kill_head = nn.Linear(d_model, 1)
+            self.aux_opp_fuse = nn.Linear(d_model * 2, d_model)
+            self.aux_opp_move = nn.Linear(d_model, MOVE_BINS)
+            self.aux_opp_tgt = nn.Linear(d_model, TGT_BINS)
+            self.aux_opp_lead = nn.Linear(d_model, LEAD_BINS)
+            self.aux_opp_wep = nn.Linear(d_model, WEP_BINS)
+
     @classmethod
     def from_preset(cls, preset: str = "fast", version: int = 8) -> "ThorNet":
         if preset not in PRESETS:
@@ -137,15 +234,29 @@ class ThorNet(nn.Module):
         for name, info in meta["tensors"].items():
             off, ln, shape = info["offset"], info["len"], info["shape"]
             sd[name] = torch.from_numpy(flat[off:off + ln].copy()).view(*shape)
-        net.load_state_dict(sd, strict=True)
+        net.load_state_dict(sd, strict=(ver < 9))
         return net
 
     def encode(self, obs: torch.Tensor):
+        B = obs.shape[0]
+        edge_biases = None
+        if self.version >= 9:
+            e = compute_edge_features(obs)  # [B, 12, 12, 10]
+            eb = self.edge_fc2(F.gelu(self.edge_fc1(e)))  # [B, 12, 12, L*H]
+            edge_biases = eb.view(B, TOKENS, TOKENS, self.n_layers, self.n_heads).permute(3, 0, 4, 1, 2).contiguous()
+
         x = F.gelu(self.in_norm(self.in_proj(obs))) + self.slot_emb
-        for blk in self.blocks:
-            x = blk(x)
+        for l_idx, blk in enumerate(self.blocks):
+            x = blk(x, attn_bias=edge_biases[l_idx] if edge_biases is not None else None)
         x = self.final_norm(x)
-        pooled = x.mean(dim=1)
+
+        if self.version >= 9:
+            act_mask = (obs[:, :, 0] > 0.5).to(x.dtype).unsqueeze(-1)  # [B, 12, 1]
+            denom = act_mask.sum(dim=1).clamp_min(1.0)
+            pooled = (x * act_mask).sum(dim=1) / denom
+        else:
+            pooled = x.mean(dim=1)
+
         val_logits = self.val_fc2(F.gelu(self.val_fc1(pooled)))
         if self.value_bins == 1:
             val_scalar = torch.tanh(val_logits).squeeze(-1)
@@ -153,6 +264,24 @@ class ThorNet(nn.Module):
             val_probs = F.softmax(val_logits.float(), dim=-1)
             val_scalar = (val_probs * self.val_support).sum(dim=-1)
         return x, pooled, val_logits, val_scalar
+
+    def forward_aux(self, tokens: torch.Tensor, pooled: torch.Tensor):
+        """Training-only auxiliary heads: next-turn damage/kill [B, 6] + opponent policy [B, 3, *]."""
+        ship_toks = tokens[:, :6]  # [B, 6, D]
+        pred_dmg = torch.sigmoid(self.aux_dmg_head(ship_toks).squeeze(-1))
+        pred_kill = self.aux_kill_head(ship_toks).squeeze(-1)
+
+        opp_toks = tokens[:, 3:6]  # [B, 3, D]
+        p_exp = pooled.unsqueeze(1).expand(-1, 3, -1)
+        h_opp = F.gelu(self.aux_opp_fuse(torch.cat([opp_toks, p_exp], dim=-1)))
+        return (
+            pred_dmg,
+            pred_kill,
+            self.aux_opp_move(h_opp),
+            self.aux_opp_tgt(h_opp),
+            self.aux_opp_lead(h_opp),
+            self.aux_opp_wep(h_opp),
+        )
 
     def _ship_logits(self, ship_tok: torch.Tensor, pooled: torch.Tensor, ctx: torch.Tensor, opp_alive: torch.Tensor):
         h = F.gelu(self.ship_fuse(torch.cat([ship_tok, pooled, ctx], dim=-1)))
@@ -162,9 +291,39 @@ class ThorNet(nn.Module):
         l_wep = self.wep_head(h)
         return l_move, l_tgt, l_lead, l_wep
 
-    def forward_teacher_forced(self, obs: torch.Tensor, actions: torch.Tensor):
+    def forward_teacher_forced(self, obs: torch.Tensor, actions: torch.Tensor, return_tokens: bool = False):
         B = obs.shape[0]
         tokens, pooled, val_logits, val_scalar = self.encode(obs)
+        opp_alive = obs[:, 3:6, 0] > 0.5
+        opp_alive = torch.where(opp_alive.any(dim=-1, keepdim=True), opp_alive, torch.ones_like(opp_alive))
+
+        ctx = torch.zeros((B, self.coord_dim), device=obs.device, dtype=tokens.dtype)
+        lm_list, lt_list, ll_list, lw_list = [], [], [], []
+        for s in range(3):
+            lm, lt, ll, lw = self._ship_logits(tokens[:, s], pooled, ctx, opp_alive)
+            lm_list.append(lm); lt_list.append(lt); ll_list.append(ll); lw_list.append(lw)
+            if s < 2:
+                alive_s = (obs[:, s, 0] > 0.5).to(tokens.dtype).unsqueeze(-1)
+                emb = (
+                    self.move_emb(actions[:, s, 0].clamp(0, MOVE_BINS - 1))
+                    + self.tgt_emb(actions[:, s, 1].clamp(0, TGT_BINS - 1))
+                    + self.lead_emb(actions[:, s, 2].clamp(0, LEAD_BINS - 1))
+                    + self.wep_emb(actions[:, s, 3].clamp(0, WEP_BINS - 1))
+                )
+                ctx = ctx + emb * alive_s
+
+        out = (
+            torch.stack(lm_list, dim=1), torch.stack(lt_list, dim=1),
+            torch.stack(ll_list, dim=1), torch.stack(lw_list, dim=1),
+            val_logits, val_scalar,
+        )
+        if return_tokens:
+            return (*out, tokens, pooled)
+        return out
+
+    def policy_logits_from_encoded(self, obs: torch.Tensor, tokens: torch.Tensor, pooled: torch.Tensor, actions: torch.Tensor):
+        """Decode teacher-forced policy logits reusing already-encoded tokens & pooled."""
+        B = obs.shape[0]
         opp_alive = obs[:, 3:6, 0] > 0.5
         opp_alive = torch.where(opp_alive.any(dim=-1, keepdim=True), opp_alive, torch.ones_like(opp_alive))
 
@@ -186,11 +345,17 @@ class ThorNet(nn.Module):
         return (
             torch.stack(lm_list, dim=1), torch.stack(lt_list, dim=1),
             torch.stack(ll_list, dim=1), torch.stack(lw_list, dim=1),
-            val_logits, val_scalar,
         )
 
     @torch.no_grad()
-    def sample_k_unique(self, obs: torch.Tensor, k_samples: int, temp: float = 1.05, used_penalty: float = 0.8):
+    def sample_k_unique(
+        self,
+        obs: torch.Tensor,
+        k_samples: int,
+        temp: float = 1.05,
+        used_penalty: float = 0.8,
+        stratified: bool = False,
+    ):
         B = obs.shape[0]
         tokens, pooled, _, val_scalar = self.encode(obs)
         opp_alive = obs[:, 3:6, 0] > 0.5
@@ -206,14 +371,20 @@ class ThorNet(nn.Module):
             return torch.multinomial(probs, 1).squeeze(-1)
 
         b_idx = torch.arange(B, device=obs.device)
+        hi_start = max(2, (k_samples * 5) // 8)
         for k in range(k_samples):
             greedy_k = (k == 0)
-            t_k = 0.0 if greedy_k else temp
+            if greedy_k:
+                t_k, pen_k = 0.0, 0.0
+            elif stratified and k >= hi_start:
+                t_k, pen_k = temp * 1.4, used_penalty * 1.5
+            else:
+                t_k, pen_k = temp, used_penalty
             ctx = torch.zeros((B, self.coord_dim), device=obs.device, dtype=tokens.dtype)
             for s in range(3):
                 lm, lt, ll, lw = self._ship_logits(tokens[:, s], pooled, ctx, opp_alive)
-                if not greedy_k and s < 2 and used_penalty > 0.0:
-                    lm = lm - used_penalty * used_moves[:, s]
+                if not greedy_k and s < 2 and pen_k > 0.0:
+                    lm = lm - pen_k * used_moves[:, s]
                 im, it, il, iw = pick(lm, greedy_k, t_k), pick(lt, greedy_k, t_k), pick(ll, greedy_k, t_k), pick(lw, greedy_k, t_k)
                 if k == k_samples - 1 and k_samples >= 4:
                     flip = torch.rand((B,), device=obs.device) < 0.5
@@ -230,8 +401,8 @@ class ThorNet(nn.Module):
 
         return out_act, val_scalar
 
-    def count_params(self) -> int:
-        return sum(p.numel() for p in self.parameters())
+    def count_params(self, include_aux: bool = False) -> int:
+        return sum(p.numel() for n, p in self.named_parameters() if include_aux or not n.startswith("aux_"))
 
     def export_binary(self, out_json_path: str, meta: dict | None = None):
         out_dir = os.path.dirname(os.path.abspath(out_json_path))
@@ -242,6 +413,8 @@ class ThorNet(nn.Module):
 
         chunks, tensors, offset = [], {}, 0
         for name, param in self.state_dict().items():
+            if name.startswith("aux_"):
+                continue
             arr = param.detach().cpu().float().contiguous().numpy().reshape(-1)
             tensors[name] = {"shape": list(param.shape), "offset": offset, "len": int(arr.size)}
             chunks.append(arr)
@@ -249,9 +422,13 @@ class ThorNet(nn.Module):
 
         flat = np.concatenate(chunks, axis=0).astype(np.float32)
         flat.tofile(bin_path)
+        arch_name = (
+            "thornet_v9_rel_hlgauss_ar" if self.version >= 9
+            else ("thornet_v8_hlgauss_ar" if self.version >= 8 else "thornet_v7_multimodal_ar")
+        )
         manifest = {
             "version": self.version,
-            "arch": "thornet_v8_hlgauss_ar" if self.version >= 8 else "thornet_v7_multimodal_ar",
+            "arch": arch_name,
             "bin_file": bin_name,
             "total_params": int(flat.size),
             "cfg": {

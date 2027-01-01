@@ -1,8 +1,8 @@
 """
-Unified Modal L40S Training Wrapper for ThorNet (v7 & v8).
+Unified Modal L40S Training Wrapper for ThorNet (v7, v8 & v9).
 
 Usage (run only after explicit confirmation):
-  .venv/bin/modal run gpu_pack/modal_train.py --version 8 --preset fast --minutes 25
+  .venv/bin/modal run gpu_pack/modal_train.py --version 9 --preset medium --minutes 30
 """
 import os
 import subprocess
@@ -29,13 +29,13 @@ image = (
 @app.function(gpu="L40S", image=image, volumes={"/vol": vol}, timeout=4500)
 def run_train(
     bc_bytes: bytes | None = None,
-    version: int = 8,
-    preset: str = "fast",
-    minutes: float = 25.0,
+    version: int = 9,
+    preset: str = "medium",
+    minutes: float = 30.0,
     num_envs: int = 256,
-    k_cands: int = 4,
-    m_cands: int = 4,
-    h2_top: int = 4,
+    k_cands: int = 8,
+    m_cands: int = 8,
+    h2_top: int = 8,
     bc_epochs: int = 12,
     resume: bool = True,
     seed: int = 42,
@@ -84,7 +84,7 @@ def run_train(
 
 
 @app.local_entrypoint()
-def main(version: int = 8, preset: str = "fast", minutes: float = 25.0, num_envs: int = 256, k_cands: int = 4, m_cands: int = 4, h2_top: int = 4, bc_epochs: int = 12, resume: bool = True, seed: int = 42):
+def main(version: int = 9, preset: str = "medium", minutes: float = 30.0, num_envs: int = 256, k_cands: int = 8, m_cands: int = 8, h2_top: int = 8, bc_epochs: int = 12, resume: bool = True, seed: int = 42):
     if minutes > 65.0:
         raise ValueError(f"minutes={minutes} exceeds 65 min safety cap")
     bc_bytes = open(WARMSTART_LOCAL, "rb").read() if os.path.exists(WARMSTART_LOCAL) else None

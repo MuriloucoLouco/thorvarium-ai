@@ -2262,9 +2262,10 @@ static napi_value napi_v7_forward(napi_env env, napi_callback_info info) {
   napi_get_value_int32(env, args[3], &team);
 
   const int v_bins = (cfg_len >= 6 && cfg_ptr[5] > 0) ? cfg_ptr[5] : 1;
-  const bool v8_g = (cfg_len >= 7 && cfg_ptr[6] != 0);
+  const bool v8_g = (cfg_len >= 7 && cfg_ptr[6] >= 1);
+  const bool v9_r = (cfg_len >= 7 && cfg_ptr[6] >= 2);
   const thor::V7NetCPP net = thor::V7NetCPP::from_weights(
-      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g);
+      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g, v9_r);
   if (!net.enabled) {
     napi_throw_error(env, nullptr, "Invalid V7NetCPP weights or config");
     return nullptr;
@@ -2334,9 +2335,10 @@ static napi_value napi_v7_sample_k(napi_env env, napi_callback_info info) {
   k_samples = std::max(1, std::min(32, k_samples));
 
   const int v_bins = (cfg_len >= 6 && cfg_ptr[5] > 0) ? cfg_ptr[5] : 1;
-  const bool v8_g = (cfg_len >= 7 && cfg_ptr[6] != 0);
+  const bool v8_g = (cfg_len >= 7 && cfg_ptr[6] >= 1);
+  const bool v9_r = (cfg_len >= 7 && cfg_ptr[6] >= 2);
   const thor::V7NetCPP net = thor::V7NetCPP::from_weights(
-      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g);
+      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g, v9_r);
   if (!net.enabled) {
     napi_throw_error(env, nullptr, "Invalid V7NetCPP weights or config");
     return nullptr;
@@ -2433,9 +2435,10 @@ static napi_value napi_run_super_hybrid_v7(napi_env env, napi_callback_info info
   threads = std::max(1, std::min(16, threads));
 
   const int v_bins = (cfg_len >= 6 && cfg_ptr[5] > 0) ? cfg_ptr[5] : 1;
-  const bool v8_g = (cfg_len >= 7 && cfg_ptr[6] != 0);
+  const bool v8_g = (cfg_len >= 7 && cfg_ptr[6] >= 1);
+  const bool v9_r = (cfg_len >= 7 && cfg_ptr[6] >= 2);
   const thor::V7NetCPP v7_net = thor::V7NetCPP::from_weights(
-      v7_ptr, v7_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g);
+      v7_ptr, v7_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g, v9_r);
   if (!v7_net.enabled) {
     napi_throw_error(env, nullptr, "Invalid V7NetCPP weights or config in runSuperHybridV7");
     return nullptr;

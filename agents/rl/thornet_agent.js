@@ -78,7 +78,7 @@ function load_thornet(json_path = null) {
     c.ff_dim || 256,
     c.coord_dim || 64,
     c.value_bins || 1,
-    (meta.version && meta.version >= 8) ? 1 : 0,
+    (meta.version && meta.version >= 9) ? 2 : ((meta.version && meta.version >= 8) ? 1 : 0),
   ]);
   const net = { meta, raw_weights, cfg, path: abs };
   _thornet_cache.set(abs, { mtimeMs: st.mtimeMs, net });

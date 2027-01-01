@@ -136,7 +136,7 @@ def main():
             verify_export(name, net, full)
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        for version, preset in [(7, "fast"), (8, "fast"), (8, "large")]:
+        for version, preset in [(7, "fast"), (8, "fast"), (8, "large"), (9, "fast"), (9, "medium"), (9, "large")]:
             torch.manual_seed(42 + version * 10)
             net = ThorNet.from_preset(preset, version=version).eval()
             jp = os.path.join(tmpdir, f"v{version}_{preset}.json")

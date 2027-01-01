@@ -32,11 +32,15 @@ struct V7NetCPP {
   static constexpr int MAX_FF = 1024;
   static constexpr int MAX_C = 128;
   static constexpr int MAX_VBINS = 101;
+  static constexpr int EDGE_DIM = 10;
+  static constexpr int EDGE_HID = 32;
+  static constexpr int MAX_LH = 48; // up to 6 layers x 8 heads
 
   const float* w = nullptr;
   bool enabled = false;
   bool use_coord = true;
   bool v8_geom = false;
+  bool v9_rel = false;
 
   int d_model = 96;
   int n_heads = 4;
@@ -61,6 +65,8 @@ struct V7NetCPP {
   int off_wep_head_w = 0, off_wep_head_b = 0;
   int off_val_fc1_w = 0, off_val_fc1_b = 0;
   int off_val_fc2_w = 0, off_val_fc2_b = 0;
+  int off_edge_fc1_w = 0, off_edge_fc1_b = 0;
+  int off_edge_fc2_w = 0, off_edge_fc2_b = 0;
   int expected_len = 0;
 
   struct Output {
@@ -83,11 +89,11 @@ struct V7NetCPP {
   static inline V7NetCPP from_weights(const float* ptr, size_t len,
                                       int d_model = 96, int n_heads = 4, int n_layers = 2,
                                       int ff_dim = 256, int coord_dim = 64,
-                                      int value_bins = 1, bool v8_geom = false) {
+                                      int value_bins = 1, bool v8_geom = false, bool v9_rel = false) {
     V7NetCPP net{};
     if (!ptr || d_model <= 0 || d_model > MAX_D || n_heads <= 0 || d_model % n_heads != 0 ||
         n_layers <= 0 || ff_dim <= 0 || ff_dim > MAX_FF || coord_dim <= 0 || coord_dim > MAX_C ||
-        value_bins <= 0 || value_bins > MAX_VBINS) {
+        value_bins <= 0 || value_bins > MAX_VBINS || n_layers * n_heads > MAX_LH) {
       return net;
     }
     net.w = ptr;
@@ -98,7 +104,8 @@ struct V7NetCPP {
     net.ff_dim = ff_dim;
     net.coord_dim = coord_dim;
     net.value_bins = value_bins;
-    net.v8_geom = v8_geom;
+    net.v8_geom = v8_geom || v9_rel;
+    net.v9_rel = v9_rel;
 
     const int D = d_model;
     const int FF = ff_dim;
@@ -151,6 +158,14 @@ struct V7NetCPP {
     net.off_val_fc1_b = off; off += D;
     net.off_val_fc2_w = off; off += value_bins * D;
     net.off_val_fc2_b = off; off += value_bins;
+
+    if (v9_rel) {
+      const int LH = n_layers * n_heads;
+      net.off_edge_fc1_w = off; off += EDGE_HID * EDGE_DIM;
+      net.off_edge_fc1_b = off; off += EDGE_HID;
+      net.off_edge_fc2_w = off; off += LH * EDGE_HID;
+      net.off_edge_fc2_b = off; off += LH;
+    }
 
     net.expected_len = off;
     net.enabled = (static_cast<int>(len) == net.expected_len);
@@ -318,14 +333,124 @@ struct V7NetCPP {
     }
   }
 
+  // Exact CPU port of compute_edge_features(obs) in gpu_pack/thornet.py
+  static inline void compute_edge_features(const float* __restrict__ obs, float* __restrict__ edge_out) {
+    static constexpr float HW = 310.0f;
+    static constexpr float HH = 235.0f;
+    static constexpr float INV_W = 1.0f / 620.0f;
+    static constexpr float INV_H = 1.0f / 470.0f;
+    static constexpr float INV_DIAG = 1.0f / 778.0f;
+    static constexpr float GREN_R = 70.0f;
+    static constexpr float EMP_R = 110.0f;
+
+    float act[S], xpx[S], ypx[S];
+    for (int i = 0; i < S; ++i) {
+      act[i] = (obs[i * IN_DIM] > 0.5f) ? 1.0f : 0.0f;
+      xpx[i] = obs[i * IN_DIM + 5] * HW;
+      ypx[i] = obs[i * IN_DIM + 6] * HH;
+    }
+
+    bool any_colliding_ast = false;
+    float axmin[4], axmax[4], aymin[4], aymax[4];
+    bool aact[4];
+    for (int a = 0; a < 4; ++a) {
+      const int tok = 7 + a; // skip token 6 (asteroids[0] does not collide)
+      aact[a] = (act[tok] > 0.5f);
+      if (aact[a]) {
+        any_colliding_ast = true;
+        const float hw = obs[tok * IN_DIM + 3] * HW + 6.0f;
+        const float hh = obs[tok * IN_DIM + 4] * HH + 6.0f;
+        axmin[a] = xpx[tok] - hw; axmax[a] = xpx[tok] + hw;
+        aymin[a] = ypx[tok] - hh; aymax[a] = ypx[tok] + hh;
+      }
+    }
+
+    for (int i = 0; i < S; ++i) {
+      for (int j = 0; j < S; ++j) {
+        float* e = edge_out + (i * S + j) * EDGE_DIM;
+        const float ba = act[i] * act[j];
+        if (ba < 0.5f) {
+          std::memset(e, 0, sizeof(float) * EDGE_DIM);
+          continue;
+        }
+        const float dx = xpx[j] - xpx[i];
+        const float dy = ypx[j] - ypx[i];
+        const float dist = std::sqrt(dx * dx + dy * dy + 1e-8f);
+        const float inv_d = (dist > 1e-3f) ? (1.0f / dist) : 0.0f;
+
+        float los = 0.0f;
+        if (any_colliding_ast && i < 6 && j < 6) {
+          for (int a = 0; a < 4; ++a) {
+            if (!aact[a]) continue;
+            float tx_lo, tx_hi;
+            if (std::fabs(dx) < 1e-6f) {
+              const bool inside = (xpx[i] >= axmin[a] && xpx[i] <= axmax[a]);
+              tx_lo = inside ? 0.0f : 2.0f;
+              tx_hi = inside ? 1.0f : -1.0f;
+            } else {
+              const float t1 = (axmin[a] - xpx[i]) / dx;
+              const float t2 = (axmax[a] - xpx[i]) / dx;
+              tx_lo = std::min(t1, t2);
+              tx_hi = std::max(t1, t2);
+            }
+            float ty_lo, ty_hi;
+            if (std::fabs(dy) < 1e-6f) {
+              const bool inside = (ypx[i] >= aymin[a] && ypx[i] <= aymax[a]);
+              ty_lo = inside ? 0.0f : 2.0f;
+              ty_hi = inside ? 1.0f : -1.0f;
+            } else {
+              const float t1 = (aymin[a] - ypx[i]) / dy;
+              const float t2 = (aymax[a] - ypx[i]) / dy;
+              ty_lo = std::min(t1, t2);
+              ty_hi = std::max(t1, t2);
+            }
+            const float tmin = std::max(0.0f, std::max(tx_lo, ty_lo));
+            const float tmax = std::min(1.0f, std::min(tx_hi, ty_hi));
+            if (tmax >= tmin) { los = 1.0f; break; }
+          }
+        }
+
+        float rel = 0.0f;
+        if (i < 6 && j < 6) rel = ((i < 3) == (j < 3)) ? 1.0f : -1.0f;
+
+        e[0] = dx * INV_W;
+        e[1] = dy * INV_H;
+        e[2] = dist * INV_DIAG;
+        e[3] = dx * inv_d;
+        e[4] = dy * inv_d;
+        e[5] = los;
+        e[6] = (dist <= GREN_R) ? 1.0f : 0.0f;
+        e[7] = (dist <= EMP_R) ? 1.0f : 0.0f;
+        e[8] = rel;
+        e[9] = 1.0f;
+      }
+    }
+  }
+
+  inline void compute_edge_bias(const float* __restrict__ obs, float* __restrict__ bias_out) const {
+    float edges[S * S * EDGE_DIM];
+    float hid[S * S * EDGE_HID];
+    compute_edge_features(obs, edges);
+    const int LH = n_layers * n_heads;
+    for (int r = 0; r < S * S; r += S) {
+      AlphaStarNetCPP::linear_rows(edges + r * EDGE_DIM, S, EDGE_DIM, w + off_edge_fc1_w, w + off_edge_fc1_b, EDGE_HID, hid + r * EDGE_HID);
+    }
+    for (int i = 0; i < S * S * EDGE_HID; ++i) hid[i] = fast_gelu(hid[i]);
+    for (int r = 0; r < S * S; r += S) {
+      AlphaStarNetCPP::linear_rows(hid + r * EDGE_HID, S, EDGE_HID, w + off_edge_fc2_w, w + off_edge_fc2_b, LH, bias_out + r * LH);
+    }
+  }
+
   // Batched dual-perspective encode: computes geometry once (when no cloaked ships) or twice,
   // and runs both 12-token boards through the Transformer together in 1 AVX2 2x4 FMA pass!
   __attribute__((optimize("fast-math", "unroll-loops")))
   static inline void run_mhsa_single(const float* __restrict__ qkv, float* __restrict__ attn_out,
-                                     int D, int H, int HD, float scale) {
+                                     int D, int H, int HD, float scale,
+                                     const float* __restrict__ edge_bias = nullptr, int layer_idx = 0, int LH = 0) {
     std::memset(attn_out, 0, sizeof(float) * S * D);
     for (int h = 0; h < H; ++h) {
       const int h_off = h * HD;
+      const int lh_off = layer_idx * H + h;
       for (int i = 0; i < S; ++i) {
         const float* __restrict__ qi = qkv + i * 3 * D + h_off;
         float scores[S];
@@ -335,8 +460,10 @@ struct V7NetCPP {
           float dot = 0.0f;
           #pragma omp simd reduction(+:dot)
           for (int d = 0; d < HD; ++d) dot += qi[d] * kj[d];
-          scores[j] = dot * scale;
-          if (scores[j] > max_s) max_s = scores[j];
+          float sc = dot * scale;
+          if (edge_bias) sc += edge_bias[(i * S + j) * LH + lh_off];
+          scores[j] = sc;
+          if (sc > max_s) max_s = sc;
         }
         float sum_e = 0.0f;
         for (int j = 0; j < S; ++j) {
@@ -390,11 +517,24 @@ struct V7NetCPP {
     }
 
     float pooled[MAX_D];
-    const float inv_s = 1.0f / static_cast<float>(S);
-    for (int d = 0; d < D; ++d) {
-      float acc = 0.0f;
-      for (int t = 0; t < S; ++t) acc += final_toks[t * D + d];
-      pooled[d] = acc * inv_s;
+    if (v9_rel) {
+      int active_cnt = 0;
+      for (int t = 0; t < S; ++t) if (obs[t * IN_DIM] > 0.5f) active_cnt++;
+      const float inv_c = 1.0f / static_cast<float>(std::max(1, active_cnt));
+      for (int d = 0; d < D; ++d) {
+        float acc = 0.0f;
+        for (int t = 0; t < S; ++t) {
+          if (obs[t * IN_DIM] > 0.5f) acc += final_toks[t * D + d];
+        }
+        pooled[d] = acc * inv_c;
+      }
+    } else {
+      const float inv_s = 1.0f / static_cast<float>(S);
+      for (int d = 0; d < D; ++d) {
+        float acc = 0.0f;
+        for (int t = 0; t < S; ++t) acc += final_toks[t * D + d];
+        pooled[d] = acc * inv_s;
+      }
     }
     std::memcpy(out.pooled, pooled, sizeof(float) * D);
     std::memcpy(out.own_h, final_toks, sizeof(float) * 3 * D);
@@ -461,6 +601,14 @@ struct V7NetCPP {
     float attn_out[S * MAX_D];
     float ff[S * MAX_FF];
 
+    float edge_bias[S * S * MAX_LH];
+    const float* eb_ptr = nullptr;
+    const int LH = n_layers * H;
+    if (v9_rel) {
+      compute_edge_bias(obs, edge_bias);
+      eb_ptr = edge_bias;
+    }
+
     AlphaStarNetCPP::linear_rows(obs, S, IN_DIM, w + off_in_proj_w, w + off_in_proj_b, D, buf);
     AlphaStarNetCPP::layer_norm(buf, x, S, D, w + off_in_norm_w, w + off_in_norm_b);
     const float* slot_e = w + off_slot_emb;
@@ -487,7 +635,7 @@ struct V7NetCPP {
 
       AlphaStarNetCPP::layer_norm(x, buf, S, D, n1_w, n1_b);
       AlphaStarNetCPP::linear_rows(buf, S, D, qkv_w, qkv_b, 3 * D, qkv);
-      run_mhsa_single(qkv, attn_out, D, H, HD, scale);
+      run_mhsa_single(qkv, attn_out, D, H, HD, scale, eb_ptr, l, LH);
       AlphaStarNetCPP::linear_rows(attn_out, S, D, proj_w, proj_b, D, buf);
       #pragma omp simd
       for (int i = 0; i < S * D; ++i) x[i] += buf[i];
@@ -530,6 +678,18 @@ struct V7NetCPP {
     float attn_out[S2 * MAX_D];
     float ff[S2 * MAX_FF];
 
+    float edge_bias_a[S * S * MAX_LH];
+    float edge_bias_b[S * S * MAX_LH];
+    const float* eb_a = nullptr;
+    const float* eb_b = nullptr;
+    const int LH = n_layers * H;
+    if (v9_rel) {
+      compute_edge_bias(obs2, edge_bias_a);
+      compute_edge_bias(obs2 + OBS_FLAT, edge_bias_b);
+      eb_a = edge_bias_a;
+      eb_b = edge_bias_b;
+    }
+
     AlphaStarNetCPP::linear_rows(obs2, S2, IN_DIM, w + off_in_proj_w, w + off_in_proj_b, D, buf);
     AlphaStarNetCPP::layer_norm(buf, x, S2, D, w + off_in_norm_w, w + off_in_norm_b);
     const float* slot_e = w + off_slot_emb;
@@ -558,8 +718,8 @@ struct V7NetCPP {
 
       AlphaStarNetCPP::layer_norm(x, buf, S2, D, n1_w, n1_b);
       AlphaStarNetCPP::linear_rows(buf, S2, D, qkv_w, qkv_b, 3 * D, qkv);
-      run_mhsa_single(qkv, attn_out, D, H, HD, scale);
-      run_mhsa_single(qkv + S * 3 * D, attn_out + SD, D, H, HD, scale);
+      run_mhsa_single(qkv, attn_out, D, H, HD, scale, eb_a, l, LH);
+      run_mhsa_single(qkv + S * 3 * D, attn_out + SD, D, H, HD, scale, eb_b, l, LH);
       AlphaStarNetCPP::linear_rows(attn_out, S2, D, proj_w, proj_b, D, buf);
       #pragma omp simd
       for (int i = 0; i < 2 * SD; ++i) x[i] += buf[i];
