@@ -26,6 +26,34 @@ Under the audited protocol (420–240 mirrored games per matchup, paired bootstr
 
 All three search fixes (`models/nnue_v10.json` 108-feature evaluator, initial `opp_pool` trimmed to `9` with Double Oracle expanding to `14`, terminal victory scale `2000`, and calibrated `est_fwd_ms`) are now active by default in the repository. On the 8-family SIB benchmark (`150` games @ `50 ms` vs `thornet-v7-h2`), `thornet-v10-h2` scores **72.2% overall** (`cerco: 95%`, `emp_trava: 92.5%`, `nave3_sacrificio: 90%`).
 
+### Audited Absolute Elo Ladder (`2,124` mirrored games — `results/bench_v10_ladder.md`)
+
+Computed with the post-audit protocol (`v7-100ms = 2000` mid-ladder anchor, zero search-vs-own-pure leakage, `12 px` C0 jitter, per-turn randomized C2 black-hole destinations, Laplace prior `0.25`, 500× full-graph paired bootstrap 95% CIs, `χ² = 76.33` on `df = 29` across `47` edges):
+
+| # | Agent | Elo (`v7-100ms=2000`) | 95% Bootstrap CI | SD | Legacy-Ref (`legacy=1000`*) | ms/turn |
+| :-: | :--- | ---: | :---: | ---: | ---: | ---: |
+| 1 | `v7-500ms` | **2229** | `[2134, 2345]` | ±53 | 2286 | 446.7 ms |
+| 2 | `v8-500ms` | **2217** | `[2116, 2331]` | ±55 | 2274 | 448.5 ms |
+| 3 | `v10-500ms` | **2195** | `[2111, 2308]` | ±50 | 2252 | 457.7 ms |
+| 4 | `v9-500ms` | **2153** | `[2064, 2257]` | ±49 | 2210 | 477.0 ms |
+| 5 | `v9-100ms` | **2045** | `[1986, 2109]` | ±30 | 2102 | 107.4 ms |
+| 6 | `v10-100ms` | **2011** | `[1962, 2065]` | ±26 | 2068 | 103.2 ms |
+| 7 | `v8-100ms` | **2000** | `[1949, 2052]` | ±26 | 2057 | 102.4 ms |
+| 8 | `v7-100ms` | **2000** | `[2000, 2000]` | ±0 | 2057 | 102.0 ms |
+| 9 | `v5-100ms` | **1931** | `[1867, 1993]` | ±33 | 1988 | 97.7 ms |
+| 10 | `v5-pure` | **1866** | `[1794, 1937]` | ±36 | 1923 | 1.3 ms |
+| 11 | `v7-pure` | **1838** | `[1777, 1891]` | ±28 | 1895 | 0.6 ms |
+| 12 | `v10-pure` | **1794** | `[1738, 1846]` | ±28 | 1851 | 0.7 ms |
+| 13 | `nnue-v10-100ms` | **1772** | `[1704, 1830]` | ±32 | 1829 | 54.6 ms |
+| 14 | `v6-pure` | **1741** | `[1671, 1801]` | ±34 | 1798 | 3.5 ms |
+| 15 | `v9-pure` | **1740** | `[1679, 1798]` | ±30 | 1797 | 1.5 ms |
+| 16 | `v8-pure` | **1724** | `[1661, 1780]` | ±31 | 1781 | 0.5 ms |
+| 17 | `nnue-v7-100ms` | **1650** | `[1561, 1729]` | ±40 | 1707 | 51.6 ms |
+| 18 | `hardcore` | **1344** | `[1224, 1439]` | ±56 | 1401 | 9.4 ms |
+| 19 | `legacy-dificil` | **943** | `[704, 1103]` | ±105 | 1000 | 0.2 ms |
+
+> \*Shifting to `legacy-dificil = 1000` adds `+57` globally and inherits `±105` SD of tail-anchor uncertainty. All `500 ms` and `100 ms` ThorNet search agents now run on the audited `nnue_v10` + Double Oracle (`9 → 14`) + `victory = 2000` engine; full edge diagnostics are in `results/bench_v10_ladder.md`.
+
 ## Contents
 
 - [search_methods.md](search_methods.md) — Simultaneous payoff matrices, CFR+, audited `Super-Hybrid` Double Oracle fixes, `nnue_v10` (108 features + Nash exposure), and `SM-MCTS`.

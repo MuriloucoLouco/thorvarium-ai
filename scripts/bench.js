@@ -127,6 +127,10 @@ function play_one_game(agent1, agent2, { cenario, seed, budget1, budget2, max_ro
     turns,
     p1_ms: turns > 0 ? ms1 / turns : 0,
     p2_ms: turns > 0 ? ms2 / turns : 0,
+    p1_ms_sum: ms1,
+    p2_ms_sum: ms2,
+    p1_turns: turns,
+    p2_turns: turns,
     hp1, hp2, alive1, alive2,
   };
 }
@@ -180,20 +184,23 @@ function summarize_pair(a_id, b_id, matches) {
 }
 
 const LADDER_ROSTER = [
+  { id: 'v10-500ms', agent: 'thornet-v10-h2', budget: 500 },
   { id: 'v9-500ms', agent: 'thornet-v9-h2', budget: 500 },
   { id: 'v8-500ms', agent: 'thornet-v8-h2', budget: 500 },
   { id: 'v7-500ms', agent: 'thornet-v7-h2', budget: 500 },
-  { id: 'v5-500ms', agent: 'alphastar-h2', budget: 500 },
+  { id: 'v10-100ms', agent: 'thornet-v10-h2', budget: 100 },
   { id: 'v9-100ms', agent: 'thornet-v9-h2', budget: 100 },
   { id: 'v8-100ms', agent: 'thornet-v8-h2', budget: 100 },
   { id: 'v7-100ms', agent: 'thornet-v7-h2', budget: 100 },
+  { id: 'nnue-v10-100ms', agent: 'nnue-v10-native', budget: 100 },
   { id: 'v5-100ms', agent: 'alphastar-h2', budget: 100 },
+  { id: 'nnue-v7-100ms', agent: 'nnue-v7-native', budget: 100 },
+  { id: 'v10-pure', agent: 'thornet-v10-pure', budget: 50, fixed_threads: 1 },
   { id: 'v9-pure', agent: 'thornet-v9-pure', budget: 50, fixed_threads: 1 },
   { id: 'v8-pure', agent: 'thornet-v8-pure', budget: 50, fixed_threads: 1 },
   { id: 'v7-pure', agent: 'thornet-v7-pure', budget: 50, fixed_threads: 1 },
   { id: 'v6-pure', agent: 'alphazero-v6-pure', budget: 50, fixed_threads: 1 },
   { id: 'v5-pure', agent: 'alphastar-pure', budget: 50, fixed_threads: 1 },
-  { id: 'nnue-v7-100ms', agent: 'nnue-v7-native', budget: 100 },
   { id: 'hardcore', agent: 'hardcore', budget: 50, fixed_threads: 1 },
   { id: 'legacy-dificil', agent: 'legacy-dificil', budget: 50, fixed_threads: 1 },
 ];
@@ -394,20 +401,40 @@ if (!isMainThread) {
 
     if (opts.mode === 'ladder') {
       const byId = Object.fromEntries(LADDER_ROSTER.map((r) => [r.id, r]));
-      // Audited ladder: NEVER pairs a search agent against its own pure network (avoids seed leakage).
-      // Mid-ladder anchor: v7-100ms = 2000 (avoids noisy tail-anchor drift from legacy-dificil).
+      const ladderJitter = opts.jitter > 0 ? opts.jitter : 12;
+      // Audited ladder protocol (Section 3.7 of audit report):
+      // 1. Mid-ladder anchor: v7-100ms = 2000 (avoids +/-200 Elo tail-anchor drift).
+      // 2. ZERO self-leakage: NEVER pair a search agent against its own pure network.
+      // 3. C0 spawn jitter (default 12 px) so deterministic pure networks play distinct games.
+      // 4. Randomized C2 black-hole destinations per turn.
+      // 5. Full-graph paired bootstrap 95% CI + chi-squared goodness-of-fit.
       const pairs = [
-        ['v9-500ms', 'v8-500ms', 18], ['v9-500ms', 'v7-500ms', 18], ['v8-500ms', 'v7-500ms', 18],
-        ['v9-500ms', 'v5-500ms', 12], ['v7-500ms', 'v5-500ms', 12],
-        ['v9-500ms', 'v9-100ms', 12], ['v8-500ms', 'v8-100ms', 12], ['v7-500ms', 'v7-100ms', 12],
-        ['v9-100ms', 'v8-100ms', 15], ['v9-100ms', 'v7-100ms', 15], ['v8-100ms', 'v7-100ms', 15],
-        ['v7-100ms', 'v5-100ms', 12],
-        // Cross-family bridges between search and pure tiers (zero self-leakage):
-        ['v7-100ms', 'v8-pure', 12], ['v8-100ms', 'v7-pure', 12], ['v9-100ms', 'v7-pure', 12],
-        ['v9-pure', 'v8-pure', 18], ['v9-pure', 'v7-pure', 18], ['v8-pure', 'v7-pure', 18],
-        ['v7-pure', 'v6-pure', 15], ['v7-pure', 'v5-pure', 15], ['v9-pure', 'v5-pure', 12],
-        ['v5-pure', 'nnue-v7-100ms', 15], ['nnue-v7-100ms', 'hardcore', 15],
-        ['hardcore', 'legacy-dificil', 15],
+        // 500ms tier (round-robin)
+        ['v10-500ms', 'v9-500ms', 9], ['v10-500ms', 'v8-500ms', 9], ['v10-500ms', 'v7-500ms', 9],
+        ['v9-500ms', 'v8-500ms', 9], ['v9-500ms', 'v7-500ms', 9], ['v8-500ms', 'v7-500ms', 9],
+        // 500ms <-> 100ms bridges
+        ['v10-500ms', 'v10-100ms', 9], ['v9-500ms', 'v9-100ms', 9],
+        ['v8-500ms', 'v8-100ms', 9], ['v7-500ms', 'v7-100ms', 9],
+        // 100ms tier (dense round-robin)
+        ['v10-100ms', 'v9-100ms', 24], ['v10-100ms', 'v8-100ms', 24], ['v10-100ms', 'v7-100ms', 24],
+        ['v9-100ms', 'v8-100ms', 24], ['v9-100ms', 'v7-100ms', 24], ['v8-100ms', 'v7-100ms', 24],
+        ['v10-100ms', 'nnue-v10-100ms', 18], ['v7-100ms', 'nnue-v10-100ms', 18],
+        ['v7-100ms', 'v5-100ms', 18], ['nnue-v10-100ms', 'v5-100ms', 18],
+        ['nnue-v10-100ms', 'nnue-v7-100ms', 18], ['v5-100ms', 'nnue-v7-100ms', 18],
+        // Cross-family bridges between search and pure tiers (ZERO self-leakage)
+        ['v10-100ms', 'v7-pure', 18], ['v7-100ms', 'v10-pure', 18],
+        ['v8-100ms', 'v9-pure', 18], ['v9-100ms', 'v8-pure', 18],
+        ['nnue-v10-100ms', 'v10-pure', 18], ['nnue-v10-100ms', 'v7-pure', 18],
+        ['v5-100ms', 'v7-pure', 18],
+        ['nnue-v7-100ms', 'v5-pure', 18], ['nnue-v7-100ms', 'v6-pure', 18],
+        // Pure neural tier (fast, large sample, C0 jittered)
+        ['v10-pure', 'v9-pure', 45], ['v10-pure', 'v8-pure', 45], ['v10-pure', 'v7-pure', 45],
+        ['v9-pure', 'v8-pure', 45], ['v9-pure', 'v7-pure', 45], ['v8-pure', 'v7-pure', 45],
+        ['v10-pure', 'v6-pure', 30], ['v10-pure', 'v5-pure', 30],
+        ['v7-pure', 'v6-pure', 30], ['v7-pure', 'v5-pure', 30], ['v6-pure', 'v5-pure', 30],
+        // Classical baselines
+        ['v5-pure', 'hardcore', 30], ['v6-pure', 'hardcore', 30], ['nnue-v7-100ms', 'hardcore', 18],
+        ['hardcore', 'legacy-dificil', 30], ['v5-pure', 'legacy-dificil', 30],
       ];
       const jobs = [];
       let sid = opts.seed;
@@ -416,19 +443,32 @@ if (!isMainThread) {
         for (let i = 0; i < nPairs; i += 1) {
           const cenario = i % 3;
           const seed = sid++;
-          jobs.push({ p1: idA, p2: idB, agent1: A.agent, agent2: B.agent, budget1: A.budget, budget2: B.budget, t1_threads: A.fixed_threads, t2_threads: B.fixed_threads, cenario, seed });
-          jobs.push({ p1: idB, p2: idA, agent1: B.agent, agent2: A.agent, budget1: B.budget, budget2: A.budget, t1_threads: B.fixed_threads, t2_threads: A.fixed_threads, cenario, seed });
+          jobs.push({ p1: idA, p2: idB, agent1: A.agent, agent2: B.agent, budget1: A.budget, budget2: B.budget, t1_threads: A.fixed_threads, t2_threads: B.fixed_threads, cenario, seed, jitter: ladderJitter });
+          jobs.push({ p1: idB, p2: idA, agent1: B.agent, agent2: A.agent, budget1: B.budget, budget2: A.budget, t1_threads: B.fixed_threads, t2_threads: A.fixed_threads, cenario, seed, jitter: ladderJitter });
         }
       }
       const matches = await run_jobs(jobs, opts.workers, opts.threads, opts.max_rounds);
       const ids = LADDER_ROSTER.map((r) => r.id);
-      const rated = compute_ratings(ids, matches, { anchor_name: 'v7-100ms', anchor_rating: 2000 });
+      const rated = compute_ratings(ids, matches, { anchor_name: 'v7-100ms', anchor_rating: 2000, pair_prior: 0.25, bootstrap_iters: 500 });
+      const legEntry = rated.leaderboard.find((r) => r.name === 'legacy-dificil');
+      const legacyShift = legEntry ? 1000 - legEntry.elo : 0;
       const lines = [
-        `# Thorvarium AI Ladder (${matches.length} games, ${((performance.now() - t0) / 1000).toFixed(1)}s)`,
+        `# Thorvarium AI Audited Absolute Elo Ladder (${matches.length} games, ${((performance.now() - t0) / 1000).toFixed(1)}s)`,
         '',
-        '| # | Agent | Elo | Glicko-2 (±2RD) | W-D-L | Winrate | Avg Rounds | ms/turn |',
-        '| :-: | :--- | ---: | ---: | :---: | ---: | ---: | ---: |',
-        ...rated.leaderboard.map((r, i) => `| ${i + 1} | ${r.name} | **${r.elo}** | ${r.glicko_rating} ± ${2 * r.glicko_rd} | ${r.wins}-${r.draws}-${r.losses} | ${(r.winrate * 100).toFixed(1)}% | ${r.avg_rounds.toFixed(1)} | ${r.avg_ms_per_turn.toFixed(1)} ms |`),
+        `- **Protocol:** Mid-ladder anchor \`v7-100ms = 2000\`, zero search-vs-own-pure leakage, C0 spawn jitter = \`${ladderJitter} px\`, per-turn randomized C2 black-hole destinations, Laplace prior = \`0.25\`, 500× full-graph paired bootstrap 95% CIs.`,
+        `- **Model Goodness-of-Fit:** \`χ² = ${rated.chi2}\` on \`df = ${rated.chi2_df}\` (\`χ²/df = ${(rated.chi2 / rated.chi2_df).toFixed(2)}\`, \`${rated.edge_diagnostics.length}\` edges).`,
+        '',
+        '| # | Agent | Elo (`v7-100ms=2000`) | 95% Bootstrap CI | SD | Legacy-Ref (`legacy=1000`*) | W-D-L | Winrate | Avg Rounds | ms/turn |',
+        '| :-: | :--- | ---: | :---: | ---: | ---: | :---: | ---: | ---: | ---: |',
+        ...rated.leaderboard.map((r, i) => `| ${i + 1} | \`${r.name}\` | **${r.elo}** | \`[${r.ci_lo}, ${r.ci_hi}]\` | ±${r.elo_sd} | ${r.elo + legacyShift} | ${r.wins}-${r.draws}-${r.losses} | ${(r.winrate * 100).toFixed(1)}% | ${r.avg_rounds.toFixed(1)} | ${r.avg_ms_per_turn.toFixed(1)} ms |`),
+        '',
+        `> *Note on Legacy-Ref:* Shifting the anchor to \`legacy-dificil = 1000\` adds \`${legacyShift >= 0 ? '+' : ''}${legacyShift}\` globally, which inherits the tail-anchor uncertainty of \`legacy-dificil\` (±${legEntry ? legEntry.elo_sd : 0} SD). Use the \`v7-100ms = 2000\` column and its 95% bootstrap CI as the primary audited scale.`,
+        '',
+        '## Edge Diagnostics (Observed vs Bradley-Terry Predicted)',
+        '',
+        '| Matchup | Games | Score A | Obs WR | Pred WR | z-score |',
+        '| :--- | ---: | ---: | ---: | ---: | ---: |',
+        ...rated.edge_diagnostics.map((e) => `| \`${e.a}\` vs \`${e.b}\` | ${e.games} | ${e.score_a.toFixed(1)} | ${(e.obs_wr * 100).toFixed(1)}% | ${(e.pred_wr * 100).toFixed(1)}% | ${e.z >= 0 ? '+' : ''}${e.z.toFixed(2)} |`),
       ];
       const text = lines.join('\n');
       console.log(text);
