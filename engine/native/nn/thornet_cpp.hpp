@@ -46,6 +46,7 @@ struct V7NetCPP {
   bool v8_geom = false;
   bool v9_rel = false;
   bool v10_mode = false;
+  bool strat_mode = false;
 
   int in_dim = 24;
   int edge_dim = 10;
@@ -76,6 +77,9 @@ struct V7NetCPP {
   int off_edge_fc2_w = 0, off_edge_fc2_b = 0;
   int off_plan_head_w = 0, off_plan_head_b = 0;
   int off_plan_emb = 0;
+  int off_gru_w_ih = 0, off_gru_b_ih = 0;
+  int off_gru_w_hh = 0, off_gru_b_hh = 0;
+  int off_strat_proj_w = 0, off_strat_proj_b = 0;
   int expected_len = 0;
 
   struct Output {
@@ -85,6 +89,7 @@ struct V7NetCPP {
     float wep_logits[3 * WEP_BINS];
     float own_h[3 * MAX_D];
     float pooled[MAX_D];
+    float h_next[MAX_D];
     bool own_alive[3] = {false, false, false};
     bool enemy_alive[3] = {false, false, false};
     float value = 0.0f;
@@ -98,7 +103,8 @@ struct V7NetCPP {
   static inline V7NetCPP from_weights(const float* ptr, size_t len,
                                       int d_model = 96, int n_heads = 4, int n_layers = 2,
                                       int ff_dim = 256, int coord_dim = 64,
-                                      int value_bins = 1, bool v8_geom = false, bool v9_rel = false, bool v10_mode = false) {
+                                      int value_bins = 1, bool v8_geom = false, bool v9_rel = false,
+                                      bool v10_mode = false, bool strat_mode = false) {
     V7NetCPP net{};
     if (!ptr || d_model <= 0 || d_model > MAX_D || n_heads <= 0 || d_model % n_heads != 0 ||
         n_layers <= 0 || ff_dim <= 0 || ff_dim > MAX_FF || coord_dim <= 0 || coord_dim > MAX_C ||
@@ -113,11 +119,12 @@ struct V7NetCPP {
     net.ff_dim = ff_dim;
     net.coord_dim = coord_dim;
     net.value_bins = value_bins;
-    net.v8_geom = v8_geom || v9_rel || v10_mode;
-    net.v9_rel = v9_rel || v10_mode;
-    net.v10_mode = v10_mode;
-    net.in_dim = v10_mode ? MAX_IN_DIM : IN_DIM;
-    net.edge_dim = v10_mode ? MAX_EDGE_DIM : EDGE_DIM;
+    net.strat_mode = strat_mode;
+    net.v10_mode = v10_mode || strat_mode;
+    net.v9_rel = v9_rel || net.v10_mode;
+    net.v8_geom = v8_geom || net.v9_rel;
+    net.in_dim = net.v10_mode ? MAX_IN_DIM : IN_DIM;
+    net.edge_dim = net.v10_mode ? MAX_EDGE_DIM : EDGE_DIM;
 
     const int D = d_model;
     const int FF = ff_dim;
@@ -177,10 +184,18 @@ struct V7NetCPP {
       net.off_edge_fc1_b = off; off += EDGE_HID;
       net.off_edge_fc2_w = off; off += LH * EDGE_HID;
       net.off_edge_fc2_b = off; off += LH;
-      if (v10_mode) {
+      if (net.v10_mode) {
         net.off_plan_head_w = off; off += PLAN_BINS * D;
         net.off_plan_head_b = off; off += PLAN_BINS;
         net.off_plan_emb = off; off += PLAN_BINS * C;
+      }
+      if (net.strat_mode) {
+        net.off_gru_w_ih = off; off += 3 * D * D;
+        net.off_gru_b_ih = off; off += 3 * D;
+        net.off_gru_w_hh = off; off += 3 * D * D;
+        net.off_gru_b_hh = off; off += 3 * D;
+        net.off_strat_proj_w = off; off += D * D;
+        net.off_strat_proj_b = off; off += D;
       }
     }
 
@@ -607,7 +622,8 @@ struct V7NetCPP {
     }
   }
 
-  inline void finish_output_from_tokens(const float* obs, const float* final_toks, Output& out, bool need_policy) const {
+  inline void finish_output_from_tokens(const float* obs, const float* final_toks, Output& out, bool need_policy,
+                                        const float* h_prev = nullptr) const {
     const int D = d_model;
     for (int k = 0; k < 3; ++k) {
       out.own_alive[k] = obs[k * in_dim] > 0.5f;
@@ -633,6 +649,22 @@ struct V7NetCPP {
         for (int t = 0; t < S; ++t) acc += final_toks[t * D + d];
         pooled[d] = acc * inv_s;
       }
+    }
+    if (strat_mode) {
+      float h_in[MAX_D];
+      if (h_prev) std::memcpy(h_in, h_prev, sizeof(float) * D);
+      else std::memset(h_in, 0, sizeof(float) * D);
+      float gi[3 * MAX_D], gh[3 * MAX_D], sp[MAX_D];
+      AlphaStarNetCPP::linear_rows(pooled, 1, D, w + off_gru_w_ih, w + off_gru_b_ih, 3 * D, gi);
+      AlphaStarNetCPP::linear_rows(h_in, 1, D, w + off_gru_w_hh, w + off_gru_b_hh, 3 * D, gh);
+      for (int d = 0; d < D; ++d) {
+        const float r = 1.0f / (1.0f + std::exp(-(gi[d] + gh[d])));
+        const float z = 1.0f / (1.0f + std::exp(-(gi[D + d] + gh[D + d])));
+        const float n = std::tanh(gi[2 * D + d] + r * gh[2 * D + d]);
+        out.h_next[d] = (1.0f - z) * n + z * h_in[d];
+      }
+      AlphaStarNetCPP::linear_rows(out.h_next, 1, D, w + off_strat_proj_w, w + off_strat_proj_b, D, sp);
+      for (int d = 0; d < D; ++d) pooled[d] += sp[d];
     }
     std::memcpy(out.pooled, pooled, sizeof(float) * D);
     std::memcpy(out.own_h, final_toks, sizeof(float) * 3 * D);
@@ -703,7 +735,7 @@ struct V7NetCPP {
     }
   }
 
-  void forward_obs(const float* obs, Output& out, bool need_policy = true) const {
+  void forward_obs(const float* obs, Output& out, bool need_policy = true, const float* h_prev = nullptr) const {
     const int D = d_model;
     const int H = n_heads;
     const int HD = head_dim;
@@ -763,13 +795,13 @@ struct V7NetCPP {
     }
 
     AlphaStarNetCPP::layer_norm(x, buf, S, D, w + off_final_norm_w, w + off_final_norm_b);
-    finish_output_from_tokens(obs, buf, out, need_policy);
+    finish_output_from_tokens(obs, buf, out, need_policy, h_prev);
   }
 
-  inline void forward_state(const State& st, int team, Output& out, bool need_policy = true) const {
+  inline void forward_state(const State& st, int team, Output& out, bool need_policy = true, const float* h_prev = nullptr) const {
     float obs[MAX_OBS_FLAT];
     encode_obs_v7(st, team, obs, v8_geom, v10_mode);
-    forward_obs(obs, out, need_policy);
+    forward_obs(obs, out, need_policy, h_prev);
   }
 
   // Batched dual-perspective forward: runs 2*S = 24 rows together through all Linear layers

@@ -18,3 +18,4 @@ out_thornet_v*/
 .DS_Store
 __pycache__/
 .venv/
+results/thorstrat_telemetry/

@@ -2245,8 +2245,8 @@ static napi_value napi_set_stage2_nnue(napi_env env, napi_callback_info info) {
 }
 
 static napi_value napi_v7_forward(napi_env env, napi_callback_info info) {
-  size_t argc = 4;
-  napi_value args[4];
+  size_t argc = 5;
+  napi_value args[5];
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
 
   double* st_ptr = nullptr; size_t st_len = 0;
@@ -2261,12 +2261,18 @@ static napi_value napi_v7_forward(napi_env env, napi_callback_info info) {
   }
   napi_get_value_int32(env, args[3], &team);
 
+  float* h_prev_ptr = nullptr; size_t h_prev_len = 0;
+  if (argc >= 5 && args[4] != nullptr) {
+    get_f32_ptr(env, args[4], &h_prev_ptr, &h_prev_len);
+  }
+
   const int v_bins = (cfg_len >= 6 && cfg_ptr[5] > 0) ? cfg_ptr[5] : 1;
   const bool v8_g = (cfg_len >= 7 && cfg_ptr[6] >= 1);
   const bool v9_r = (cfg_len >= 7 && cfg_ptr[6] >= 2);
   const bool v10_m = (cfg_len >= 7 && cfg_ptr[6] >= 3);
+  const bool strat_m = (cfg_len >= 7 && cfg_ptr[6] >= 4);
   const thor::V7NetCPP net = thor::V7NetCPP::from_weights(
-      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g, v9_r, v10_m);
+      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g, v9_r, v10_m, strat_m);
   if (!net.enabled) {
     napi_throw_error(env, nullptr, "Invalid V7NetCPP weights or config");
     return nullptr;
@@ -2275,7 +2281,8 @@ static napi_value napi_v7_forward(napi_env env, napi_callback_info info) {
   float obs[thor::V7NetCPP::MAX_OBS_FLAT];
   thor::V7NetCPP::encode_obs_v7(st, team, obs, net.v8_geom, net.v10_mode);
   thor::V7NetCPP::Output out{};
-  net.forward_obs(obs, out, true);
+  const float* hp = (h_prev_ptr && static_cast<int>(h_prev_len) >= net.d_model) ? h_prev_ptr : nullptr;
+  net.forward_obs(obs, out, true, hp);
 
   napi_value obj;
   napi_create_object(env, &obj);
@@ -2293,6 +2300,9 @@ static napi_value napi_v7_forward(napi_env env, napi_callback_info info) {
   napi_set_named_property(env, obj, "lead_logits", mk_f32(out.lead_logits, 3 * thor::V7NetCPP::LEAD_BINS));
   napi_set_named_property(env, obj, "wep_logits", mk_f32(out.wep_logits, 3 * thor::V7NetCPP::WEP_BINS));
   napi_set_named_property(env, obj, "pooled", mk_f32(out.pooled, net.d_model));
+  if (net.strat_mode) {
+    napi_set_named_property(env, obj, "h_next", mk_f32(out.h_next, net.d_model));
+  }
   napi_value val_v;
   napi_create_double(env, static_cast<double>(out.value), &val_v);
   napi_set_named_property(env, obj, "value", val_v);
@@ -2312,10 +2322,10 @@ static napi_value napi_v7_forward(napi_env env, napi_callback_info info) {
   return obj;
 }
 
-// v7SampleK(stateF64, v7WeightsF32, v7CfgI32, team, k, temp, seed)
+// v7SampleK(stateF64, v7WeightsF32, v7CfgI32, team, k, temp, seed[, hPrevF32])
 static napi_value napi_v7_sample_k(napi_env env, napi_callback_info info) {
-  size_t argc = 7;
-  napi_value args[7];
+  size_t argc = 8;
+  napi_value args[8];
   napi_get_cb_info(env, info, &argc, args, nullptr, nullptr);
 
   double* st_ptr = nullptr; size_t st_len = 0;
@@ -2335,19 +2345,26 @@ static napi_value napi_v7_sample_k(napi_env env, napi_callback_info info) {
   napi_get_value_int32(env, args[6], &seed);
   k_samples = std::max(1, std::min(32, k_samples));
 
+  float* h_prev_ptr = nullptr; size_t h_prev_len = 0;
+  if (argc >= 8 && args[7] != nullptr) {
+    get_f32_ptr(env, args[7], &h_prev_ptr, &h_prev_len);
+  }
+
   const int v_bins = (cfg_len >= 6 && cfg_ptr[5] > 0) ? cfg_ptr[5] : 1;
   const bool v8_g = (cfg_len >= 7 && cfg_ptr[6] >= 1);
   const bool v9_r = (cfg_len >= 7 && cfg_ptr[6] >= 2);
   const bool v10_m = (cfg_len >= 7 && cfg_ptr[6] >= 3);
+  const bool strat_m = (cfg_len >= 7 && cfg_ptr[6] >= 4);
   const thor::V7NetCPP net = thor::V7NetCPP::from_weights(
-      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g, v9_r, v10_m);
+      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g, v9_r, v10_m, strat_m);
   if (!net.enabled) {
     napi_throw_error(env, nullptr, "Invalid V7NetCPP weights or config");
     return nullptr;
   }
   const thor::State st = thor::unpack_state(st_ptr, st_len);
   thor::V7NetCPP::Output out{};
-  net.forward_state(st, team, out, false);
+  const float* hp = (h_prev_ptr && static_cast<int>(h_prev_len) >= net.d_model) ? h_prev_ptr : nullptr;
+  net.forward_state(st, team, out, false, hp);
 
   thor::Rng rng(static_cast<uint32_t>(seed));
   static constexpr double TEMP_LADDER[5] = {0.0, 0.70, 1.05, 1.40, 1.75};
@@ -2378,6 +2395,14 @@ static napi_value napi_v7_sample_k(napi_env env, napi_callback_info info) {
   napi_set_named_property(env, obj, "plans", plans_ta);
   napi_set_named_property(env, obj, "actions", acts_ta);
   napi_set_named_property(env, obj, "value", val_v);
+  if (net.strat_mode) {
+    napi_value hab, hta;
+    void* hdst = nullptr;
+    napi_create_arraybuffer(env, net.d_model * sizeof(float), &hdst, &hab);
+    napi_create_typedarray(env, napi_float32_array, net.d_model, hab, 0, &hta);
+    std::memcpy(hdst, out.h_next, net.d_model * sizeof(float));
+    napi_set_named_property(env, obj, "h_next", hta);
+  }
   return obj;
 }
 
@@ -2440,8 +2465,9 @@ static napi_value napi_run_super_hybrid_v7(napi_env env, napi_callback_info info
   const bool v8_g = (cfg_len >= 7 && cfg_ptr[6] >= 1);
   const bool v9_r = (cfg_len >= 7 && cfg_ptr[6] >= 2);
   const bool v10_m = (cfg_len >= 7 && cfg_ptr[6] >= 3);
+  const bool strat_m = (cfg_len >= 7 && cfg_ptr[6] >= 4);
   const thor::V7NetCPP v7_net = thor::V7NetCPP::from_weights(
-      v7_ptr, v7_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g, v9_r, v10_m);
+      v7_ptr, v7_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g, v9_r, v10_m, strat_m);
   if (!v7_net.enabled) {
     napi_throw_error(env, nullptr, "Invalid V7NetCPP weights or config in runSuperHybridV7");
     return nullptr;

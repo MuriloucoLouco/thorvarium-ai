@@ -23,8 +23,12 @@ Under the audited protocol (420–240 mirrored games per matchup, paired bootstr
 | **`ThorNet-v10` (`fast`, 227k) pure vs `v8-pure`** | **pure** | **80** | **61.9%** | **+84** | **`[+17, +163]`** |
 | `ThorNet-v10` pure vs `v7-pure` / `v9-pure` | pure | 80 each | 53.1% / 50.6% | +22 / +4 | `[-48, +93]` / `[-70, +75]` |
 | `ThorNet-v10` H=2 vs `v8-h2` / `v9-h2` / `v7-h2` | 100 ms | 80 each | 56.9% / 53.1% / 50.6% | +48 / +22 / +4 | `results/bench_v10_report.md` |
+| **`ThorStrat` (recurrent full-episode PPO) pure vs `v10-pure`** | **pure** | **80** | **83.8%** | **+285** | **`[+191, +407]`** |
+| **`ThorStrat` pure vs `v5-pure` / `v7-pure` / `v9-pure`** | **pure** | **80 each** | **78.1% / 68.8% / 81.3%** | **+221 / +137 / +255** | **`results/bench_thorstrat_report.md`** |
+| **`ThorStrat` aligned DO vs `v7-h2` / `v10-do` / `v9-h2`** | **100 ms** | **80 each** | **79.4% / 78.8% / 71.9%** | **+234 / +228 / +163** | **`[+168, +319]` / `[+147, +328]` / `[+98, +248]`** |
+| **`ThorStrat` aligned DO vs `v7-h2`** | **500 ms** | **36** | **61.1%** | **+79** | **`[+10, +154]`** |
 
-All three search fixes (`models/nnue_v10.json` 108-feature evaluator, initial `opp_pool` trimmed to `9` with Double Oracle expanding to `14`, terminal victory scale `2000`, and calibrated `est_fwd_ms`) are now active by default in the repository. On the 8-family SIB benchmark (`150` games @ `50 ms` vs `thornet-v7-h2`), `thornet-v10-h2` scores **72.2% overall** (`cerco: 95%`, `emp_trava: 92.5%`, `nave3_sacrificio: 90%`).
+All three search fixes (`models/nnue_v10.json` 108-feature evaluator, initial `opp_pool` trimmed to `9` with Double Oracle expanding to `14`, terminal victory scale `2000`, and calibrated `est_fwd_ms`) are now active by default in the repository. **`ThorStrat`** (recurrent `GRUCell` + 4-turn future auxiliary heads + full-episode PPO with zero 1-turn `8×8` matrix + piKL-Hedge aligned search) broke the H=1 plateau across every tier: **`77.8%` overall on SIB** (`thorstrat-do`, `cobertura: 97.5%`, `emp_trava: 97.5%`, `cerco: 95.0%`) and **`71.3%` overall with zero search** (`thorstrat-pure`, `cerco: 100.0%`, `fuga_do_canto: 77.5%`). Full details in `results/bench_thorstrat_report.md` and `results/strategic_architecture_study.md`.
 
 ### Audited Absolute Elo Ladder (`2,124` mirrored games — `results/bench_v10_ladder.md`)
 

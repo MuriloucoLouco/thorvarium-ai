@@ -588,16 +588,18 @@ function run_super_hybrid_v6_native({
   return { plans, matrix, evals: res.evals, as_evals: res.asEvals };
 }
 
-function v7_forward_native(eng, v7_weights, v7_cfg, team) {
+function v7_forward_native(eng, v7_weights, v7_cfg, team, h_prev = null) {
   if (!native || !native.v7Forward) return null;
   const st = pack_engine_state(eng);
-  return native.v7Forward(st, v7_weights, v7_cfg, team);
+  return h_prev ? native.v7Forward(st, v7_weights, v7_cfg, team, h_prev) : native.v7Forward(st, v7_weights, v7_cfg, team);
 }
 
-function v7_sample_k_native(eng, v7_weights, v7_cfg, team, k = 4, temp = 1.0, seed = 1) {
+function v7_sample_k_native(eng, v7_weights, v7_cfg, team, k = 4, temp = 1.0, seed = 1, h_prev = null) {
   if (!native || !native.v7SampleK) throw new Error('Addon nativo C++ v7SampleK não compilado');
   const st = pack_engine_state(eng);
-  const res = native.v7SampleK(st, v7_weights, v7_cfg, team, k, temp, seed | 0);
+  const res = h_prev
+    ? native.v7SampleK(st, v7_weights, v7_cfg, team, k, temp, seed | 0, h_prev)
+    : native.v7SampleK(st, v7_weights, v7_cfg, team, k, temp, seed | 0);
   const plans = [];
   for (let i = 0; i < k; i += 1) {
     plans.push(unpack_plan_from_buf(res.plans, i * 21));
@@ -606,6 +608,7 @@ function v7_sample_k_native(eng, v7_weights, v7_cfg, team, k = 4, temp = 1.0, se
     plans,
     actions: res.actions,
     value: res.value,
+    h_next: res.h_next || null,
   };
 }
 

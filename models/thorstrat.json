@@ -1,0 +1,20 @@
+{
+  "arch": "thorstrat",
+  "version": 1,
+  "bin_file": "thorstrat.bin",
+  "param_count": 292242,
+  "cfg": {
+    "in_dim": 28,
+    "d_model": 96,
+    "n_layers": 2,
+    "n_heads": 4,
+    "ff_dim": 256,
+    "coord_dim": 64,
+    "value_bins": 51,
+    "plan_bins": 8
+  },
+  "meta": {
+    "upd": 1220,
+    "steps": 19988480
+  }
+}

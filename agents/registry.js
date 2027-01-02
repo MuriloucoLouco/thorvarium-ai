@@ -5,6 +5,12 @@ const path = require('node:path');
 const { create_random_agent, create_legacy_agent } = require('./baselines/index.js');
 const { create_evolved_nash_agent } = require('./search/evolved_nash.js');
 const { create_rhea_double_oracle_agent, DEFAULT_NNUE_V2_MODEL_PATH } = require('./search/rhea_double_oracle.js');
+const {
+  DEFAULT_THORSTRAT_JSON_PATH,
+  DEFAULT_THORSTRAT_NNUE_PATH,
+  create_thorstrat_pure_agent,
+  create_thorstrat_do_agent,
+} = require('./rl/thorstrat_agent.js');
 const { DEFAULT_NNUE_V3_MODEL_PATH } = require('./hybrid/nnue_v3_trainer.js');
 const { DEFAULT_NNUE_V4_MODEL_PATH } = require('./hybrid/nnue_v4_distill.js');
 const { DEFAULT_NNUE_V5_MODEL_PATH } = require('./hybrid/nnue_v5_distill.js');
@@ -624,6 +630,60 @@ function create_agent(id, options = {}) {
         ...options,
       });
     }
+    case 'thornet-v10-do': {
+      const weights = options.weights || load_evolved_weights(options.weights_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      const default_nn = fs.existsSync(DEFAULT_NNUE_V10_MODEL_PATH)
+        ? DEFAULT_NNUE_V10_MODEL_PATH
+        : DEFAULT_NNUE_V7_MODEL_PATH;
+      let nnue_payload = options.nnue_payload || null;
+      if (!nnue_payload && fs.existsSync(options.nnue_model_path || default_nn)) {
+        nnue_payload = JSON.parse(fs.readFileSync(options.nnue_model_path || default_nn, 'utf8'));
+      }
+      return create_v7_h2_agent({
+        name: 'thornet-v10-do',
+        model_path: options.model_path || process.env.THORVARIUM_V10_MODEL || DEFAULT_V10_JSON_PATH,
+        nnue_payload,
+        weights,
+        evolved_loadouts,
+        v7_value_blend: 0.0,
+        h2_weight: 0.0,
+        ...options,
+      });
+    }
+    case 'thorstrat-pure': {
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      return create_thorstrat_pure_agent({
+        name: 'thorstrat-pure',
+        model_path: options.model_path || process.env.THORVARIUM_THORSTRAT_MODEL || DEFAULT_THORSTRAT_JSON_PATH,
+        evolved_loadouts,
+        ...options,
+      });
+    }
+    case 'thorstrat-do': {
+      const weights = options.weights || load_evolved_weights(options.weights_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      const default_nn = fs.existsSync(DEFAULT_THORSTRAT_NNUE_PATH)
+        ? DEFAULT_THORSTRAT_NNUE_PATH
+        : fs.existsSync(DEFAULT_NNUE_V10_MODEL_PATH)
+          ? DEFAULT_NNUE_V10_MODEL_PATH
+          : DEFAULT_NNUE_V7_MODEL_PATH;
+      let nnue_payload = options.nnue_payload || null;
+      if (!nnue_payload && fs.existsSync(options.nnue_model_path || default_nn)) {
+        nnue_payload = JSON.parse(fs.readFileSync(options.nnue_model_path || default_nn, 'utf8'));
+      }
+      return create_thorstrat_do_agent({
+        name: 'thorstrat-do',
+        model_path: options.model_path || process.env.THORVARIUM_THORSTRAT_MODEL || DEFAULT_THORSTRAT_JSON_PATH,
+        nnue_payload,
+        weights,
+        evolved_loadouts,
+        ...options,
+      });
+    }
     case 'nnue-v10-native': {
       const weights = options.weights || load_evolved_weights(options.weights_path);
       const evolved_loadouts =
@@ -695,7 +755,10 @@ function list_available_agents() {
     base.push('thornet-v9-pure', 'thornet-v9-h2');
   }
   if (fs.existsSync(process.env.THORVARIUM_V10_MODEL || DEFAULT_V10_JSON_PATH)) {
-    base.push('thornet-v10-pure', 'thornet-v10-h2');
+    base.push('thornet-v10-pure', 'thornet-v10-h2', 'thornet-v10-do');
+  }
+  if (fs.existsSync(process.env.THORVARIUM_THORSTRAT_MODEL || DEFAULT_THORSTRAT_JSON_PATH)) {
+    base.push('thorstrat-pure', 'thorstrat-do');
   }
   if (fs.existsSync(DEFAULT_NNUE_V10_MODEL_PATH)) {
     base.push('nnue-v10-native');

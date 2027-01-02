@@ -117,7 +117,10 @@ inline SuperHybridResult run_super_hybrid_search(
   const double est_fwd_ms = (g_lab.v[7] > 0 ? g_lab.v[7] : 0.78 * net_cost_scale) * (use_ens_val ? (1.0 + 0.35 * ens_blend) : 1.0);
   const double extra_h3_fwds = do_h4_cfg ? 8.0 : (do_h3_cfg ? 4.5 : 0.0);
   const double eff_k_h2 = (top_k >= 6) ? std::max(4.0, std::ceil(top_k * 0.55)) : static_cast<double>(top_k);
-  const double est_h1_ms = (top_k * std::max<int>(max_opp_eff, g_lab.v[8] > 0.5 ? (int)opp_pool.size() : 0) * 2.0 * est_fwd_ms) / threads;
+  const bool need_s2_h1_nn = (t2_samples > 0) || (as_value_blend > 1e-6);
+  const double est_h1_ms = need_s2_h1_nn
+    ? (top_k * std::max<int>(max_opp_eff, g_lab.v[8] > 0.5 ? (int)opp_pool.size() : 0) * 2.0 * est_fwd_ms) / threads
+    : 0.0;
   const double est_h2_ms = (t2_samples > 0)
     ? (eff_k_h2 * std::max<int>(max_opp_eff, g_lab.v[8] > 0.5 ? (int)opp_pool.size() : 0) * (use_nnue_4x4 ? 3.5 : ((use_nash_prune ? 0.72 : 1.0) * (2.0 * t2_samples * t2_samples + extra_h3_fwds))) * est_fwd_ms) / threads
     : 0.0;
@@ -430,7 +433,7 @@ inline SuperHybridResult run_super_hybrid_search(
     }
 
     const bool use_s2_nnue = g_stage2_nnue.enabled && g_stage2_blend > 0.0;
-    const bool need_as_fwd = do_h2_cfg || !use_s2_nnue || g_stage2_blend < 0.999;
+    const bool need_as_fwd = do_h2_cfg || (v1_blend > 1e-6 && (!use_s2_nnue || g_stage2_blend < 0.999));
 
     double v1_as = 0.0;
     if (need_as_fwd) {
