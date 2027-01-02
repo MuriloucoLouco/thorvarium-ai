@@ -2,7 +2,7 @@
 
 **Thorvarium 2** is a deterministic, two-player, zero-sum, simultaneous-move 3v3 tactical space combat game.
 
-Every match is played on a $700 \times 550$ pixel arena. Before combat begins, each player chooses a fleet of **3 ships** (chassis model and 2 weapons per ship). Matches last at most **32 turns** and end early when all ships of one team are destroyed.
+Every match is played on a $620 \times 470$ pixel arena (`ARENA_MIN_X = 41..661`, `ARENA_MIN_Y = 43..513`). Before combat begins, each player chooses a fleet of **3 ships** (chassis model and 2 weapons per ship). Matches last at most **32 turns** and end early when all ships of one team are destroyed.
 
 ---
 
@@ -14,13 +14,14 @@ Both players observe the same board state at the start of a turn and submit orde
 - An aim point $(x_{\text{aim}}, y_{\text{aim}})$ inside the arena.
 - A weapon selection: slot 1, slot 2, or no fire.
 
-Once both orders are locked in, the engine deterministically resolves the turn across **24 discrete physics sub-frames**, advancing ships, projectiles, collisions, shields, and map hazards.
+Once both orders are locked in, the engine deterministically resolves the turn across **49 movement frames** (`SIM_STEPS = 50` divisor, matching `Sprite_421` in `thorvarium2.swf`), advancing ships, projectiles, collisions, shields, and map hazards.
 
 Because orders are simultaneous, there is no first-move advantage inside a turn, and any predictable deterministic strategy can be countered by an opponent that pre-aims at its exact destination.
 
-### Outcome
+### Outcome & Team 1 Ship-3 Rule (`mortas2`)
 - If all enemy ships are destroyed, the surviving team wins (`+1` / `-1`).
-- If both teams lose their last ships on the same turn, or if turn 32 ends without a wipeout, the match is resolved as a draw (`0`) in terminal scoring (benchmark harnesses may break turn-limit ties by remaining HP depending on mode).
+- If both teams lose their last ships on the same turn, or if turn 32 ends without a wipeout, the match is resolved as a draw (`0`) in terminal scoring.
+- **Faithful SWF `mortas2` rule:** In `thorvarium2.swf`, Team 2's death counter loops over `i = 3..6` (including Team 1's Ship 3). Consequently, when Team 1's Ship 3 dies, Team 1 only needs to destroy **2** enemy ships to win. This creates a real side asymmetry (~65% Team 1 score on identical mirrors) that strong agents must account for via fleet slot ordering and side-aware evaluation.
 
 ---
 
@@ -57,8 +58,8 @@ Each ship equips 2 weapons from the `WEAPONS` enum in `engine/js/game_data.js`:
 Every match is generated with a seeded PRNG (`generate_scenario(scenario_id, rng)` in `engine/js/game_data.js`) on one of three map types:
 
 - **Scenario `0` — Open Space:** No obstacles or hazards. Pure positioning, lead-aiming, and focus-fire.
-- **Scenario `1` — Asteroid Field:** Up to 4 axis-aligned rectangular obstacles (AABBs). Ships and linear projectiles collide with asteroids; splash weapons can still threaten edges.
-- **Scenario `2` — Black Hole:** A central gravitational hazard that pulls ships inward during sub-frame integration and destroys ships that fall inside its event horizon.
+- **Scenario `1` — Asteroid Field:** Up to 4 axis-aligned rectangular obstacles (AABBs). Ships and linear projectiles (`TORPEDO`, `TRIPLE_TORPEDO`) collide with asteroids `k >= 1` (`asteroids[0]` does not collide, faithful to `Sprite_496`); `GRENADE` and `LASER` pass through asteroids.
+- **Scenario `2` — Black Hole:** A central hazard that **teleports** ships intersecting its hitbox to randomized arena destinations each turn (it does not pull or destroy ships).
 
 In benchmark logs and scripts, these three map types are abbreviated `C0`, `C1`, and `C2`.
 

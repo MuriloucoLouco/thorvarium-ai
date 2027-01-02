@@ -8,6 +8,7 @@
     "build:native": "g++ -O3 -march=native -fopenmp -shared -fPIC -std=c++17 -I/usr/include/node engine/native/thorvarium_native.cpp -o engine/native/thorvarium_native.node",
     "build:py-native": "g++ -O3 -march=native -fopenmp -shared -fPIC -std=c++17 engine/native/thorvarium_py.cpp -o engine/native/libthorvarium_py.so",
     "bench": "node scripts/bench.js",
+    "bench:sib": "node scripts/sib.js",
     "bench:engine": "node scripts/bench_engine.js",
     "verify:parity": "PYTHONPATH=gpu_pack:. .venv/bin/python scripts/verify_parity.py",
     "train:thornet": "PYTHONPATH=gpu_pack:. .venv/bin/python gpu_pack/train_thornet.py",

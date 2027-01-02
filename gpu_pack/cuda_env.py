@@ -246,6 +246,60 @@ class CudaVecThorvariumEnv:
             float(shaping_weight),
         )
 
+    # --- ThorNet-v10 (12x28 entities: side, ship3, edge_dist, k>=1 cover fix) ---
+    def get_obs_v10_gpu(self):
+        return self.ext.cuda_vec_get_obs_v10(self.handle)
+
+    def step_v10_selfplay_gpu(
+        self,
+        own_act: torch.Tensor,
+        opp_act: torch.Tensor,
+        shaping_weight: float = 0.0,
+        next_seed: int = 1000,
+    ):
+        return self.ext.cuda_vec_step_v10_selfplay(
+            self.handle,
+            own_act.reshape(self.num_envs, 12),
+            opp_act.reshape(self.num_envs, 12),
+            float(shaping_weight),
+            int(next_seed) & 0xFFFFFFFF,
+        )
+
+    def eval_pairs_v10_gpu(
+        self,
+        own_act_k: torch.Tensor,
+        opp_act_m: torch.Tensor,
+        shaping_weight: float = 0.0,
+    ):
+        N = self.num_envs
+        K = int(own_act_k.shape[1])
+        M = int(opp_act_m.shape[1])
+        return self.ext.cuda_vec_eval_pairs_v10(
+            self.handle,
+            own_act_k.reshape(N, K, 12),
+            opp_act_m.reshape(N, M, 12),
+            float(shaping_weight),
+        )
+
+    def eval_pairs_v10_h2_gpu(
+        self,
+        own_t1: torch.Tensor,
+        opp_t1: torch.Tensor,
+        own_t2: torch.Tensor,
+        opp_t2: torch.Tensor,
+        shaping_weight: float = 0.0,
+    ):
+        N = self.num_envs
+        P = int(own_t1.shape[1])
+        return self.ext.cuda_vec_eval_pairs_v10_h2(
+            self.handle,
+            own_t1.reshape(N, P, 12),
+            opp_t1.reshape(N, P, 12),
+            own_t2.reshape(N, P, 12),
+            opp_t2.reshape(N, P, 12),
+            float(shaping_weight),
+        )
+
     # --- Drop-in numpy-compatible wrappers ---
     def reset(self, opp_mode: int = 0, base_seed: int = 1) -> np.ndarray:
         return self.reset_gpu(opp_mode, base_seed).cpu().numpy()

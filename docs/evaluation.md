@@ -15,33 +15,26 @@ Matches are balanced across all three map types (`docs/game.md`):
 
 ---
 
-## 2. Connected Ladders & Rating Systems
+## 2. Direct Paired CIs & Connected Ladders
 
-Naive all-pairs round-robin tournaments waste games when agents differ by >500 Elo (producing uninformative 100%–0% scores). Instead, ladder benchmarks connect each agent primarily to neighbors of similar strength, forming a single connected graph from a weak anchor baseline up to the strongest agents.
+Head-to-head comparisons report **direct Elo deltas with 95% paired bootstrap confidence intervals** (resampling over mirrored seed pairs). Large multi-tier ladders must follow strict anti-leakage rules:
 
-`arena/rating.js` computes two complementary metrics from the match graph:
+- **Mid-ladder anchor:** Anchor ratings at an active mid-tier agent (default `v7-100ms = 2000`) rather than a distant weak tail (`legacy-dificil`), because near-100% winrates at the tail inject ±200 Elo of drift across the entire scale.
+- **No search-vs-own-pure leakage:** Never link a search agent to its own pure network in a ladder. Search agents seed opponent candidates from their own network (index 0 = deterministic argmax), which leaks the pure opponent's exact move (~99–100% winrate vs 67–94% against other networks). Bridge pure and search tiers only through cross-family matchups.
+- **C0 spawn jitter (`--jitter`):** Pure deterministic networks playing on `C0` without jitter repeat the same few distinct games; small spawn perturbations ensure distinct samples.
+- **Randomized C2 black-hole destinations:** Destinations are re-sampled every turn to match the live game.
 
-- **Bradley-Terry MLE (Elo):** Solves for latent log-strengths $\theta_i$ maximizing match log-likelihood (counting draws as half-win/half-loss), then maps $\theta_i$ to an Elo scale relative to a chosen anchor agent:
+`arena/rating.js` computes Bradley-Terry MLE Elo ratings and Glicko-2 uncertainty intervals (`±2RD`).
 
-$$
-E_i = E_{\text{anchor}} + \frac{400}{\ln 10}(\theta_i - \theta_{\text{anchor}})
-$$
+## 3. Diagnostic Modes (`scripts/bench.js` & `scripts/sib.js`)
 
-- **Glicko-2 ($\pm 2\text{RD}$):** Estimates rating uncertainty (`RD`), showing whether an Elo gap is statistically resolved or still within sampling noise.
-
----
-
-## 3. Diagnostic Modes (`scripts/bench.js`)
-
-`scripts/bench.js` provides a single CLI for all standard evaluations:
-
-| Mode | Flag | What it measures |
+| Tool / Mode | Flag | What it measures |
 | :--- | :--- | :--- |
-| Head-to-head A/B | `--mode ab` | Side-swapped matches between `--a` and `--b`, reporting W-D-L, winrate, Elo delta, average rounds, and per-map breakdown |
-| Connected ladder | `--mode ladder` | Multi-agent Bradley-Terry MLE + Glicko-2 ranking saved to Markdown (`--save <path>`) |
-| Tactical puzzles | `--mode puzzles` | Pre-built mid-game positions (e.g., 3v1 pursuit, wall trap, obstacle corridor, black-hole fight) to inspect specific behaviors without starting from turn 0 |
-| Loadout matrix | `--mode arsenal` | Tests alternative ship/weapon compositions against the default loadout pool across `C0`/`C1`/`C2` |
-| Scenario autopsy | `--mode autopsy` | Per-map breakdown with average round length and ending HP differential |
+| Head-to-head A/B | `bench.js --mode ab` | Mirrored matches with Elo delta, **95% paired bootstrap CI**, and per-map breakdown |
+| Connected ladder | `bench.js --mode ladder` | Multi-agent Bradley-Terry MLE + Glicko-2 anchored at `v7-100ms = 2000` (zero self-leakage) |
+| **SIB (8 strategic families)** | **`scripts/sib.js`** (`npm run bench:sib`) | Randomized positions across 8 strategic families (`cerco`, `fuga_do_canto`, `duelo_rapida_x_tanque`, `converter_vantagem`, `cobertura`, `emp_trava`, `nave3_sacrificio`, `buraco_negro`) played from both sides against a fixed reference |
+| Loadout matrix | `bench.js --mode arsenal` | Tests alternative ship/weapon compositions across `C0`/`C1`/`C2` |
+| Scenario autopsy | `bench.js --mode autopsy` | Per-map breakdown with average round length and ending HP differential |
 
 Example commands:
 ```bash

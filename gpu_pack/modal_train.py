@@ -1,8 +1,8 @@
 """
-Unified Modal L40S Training Wrapper for ThorNet (v7, v8 & v9).
+Unified Modal L40S Training Wrapper for ThorNet (v7, v8, v9 & v10).
 
 Usage (run only after explicit confirmation):
-  .venv/bin/modal run gpu_pack/modal_train.py --version 9 --preset medium --minutes 30
+  .venv/bin/modal run gpu_pack/modal_train.py --version 10 --preset fast --minutes 120 --no-resume
 """
 import os
 import subprocess
@@ -29,13 +29,14 @@ image = (
 @app.function(gpu="L40S", image=image, volumes={"/vol": vol}, timeout=9000)
 def run_train(
     bc_bytes: bytes | None = None,
-    version: int = 9,
-    preset: str = "medium",
+    version: int = 10,
+    preset: str = "fast",
     minutes: float = 120.0,
     num_envs: int = 512,
     k_cands: int = 8,
     m_cands: int = 8,
     h2_top: int = 8,
+    grad_steps: int = 8,
     bc_epochs: int = 12,
     resume: bool = True,
     seed: int = 42,
@@ -56,7 +57,8 @@ def run_train(
         "python3", "/root/gpu_pack/train_thornet.py",
         "--version", str(version), "--preset", preset,
         "--num-envs", str(num_envs), "--k-cands", str(k_cands), "--m-cands", str(m_cands),
-        "--h2-top", str(h2_top), "--minutes", str(minutes), "--bc-epochs", str(bc_epochs),
+        "--h2-top", str(h2_top), "--grad-steps", str(grad_steps),
+        "--minutes", str(minutes), "--bc-epochs", str(bc_epochs),
         "--seed", str(seed), "--out-dir", out_dir, "--checkpoint", ckpt,
     ]
     if os.path.exists(bc_remote):
@@ -87,14 +89,14 @@ def run_train(
 
 
 @app.local_entrypoint()
-def main(version: int = 9, preset: str = "medium", minutes: float = 120.0, num_envs: int = 512, k_cands: int = 8, m_cands: int = 8, h2_top: int = 8, bc_epochs: int = 12, resume: bool = True, seed: int = 42):
+def main(version: int = 10, preset: str = "fast", minutes: float = 120.0, num_envs: int = 512, k_cands: int = 8, m_cands: int = 8, h2_top: int = 8, grad_steps: int = 8, bc_epochs: int = 12, resume: bool = True, seed: int = 42):
     if minutes > 130.0:
         raise ValueError(f"minutes={minutes} exceeds 130 min safety cap")
     bc_bytes = open(WARMSTART_LOCAL, "rb").read() if os.path.exists(WARMSTART_LOCAL) else None
     artifacts = run_train.remote(
         bc_bytes=bc_bytes, version=version, preset=preset, minutes=minutes,
         num_envs=num_envs, k_cands=k_cands, m_cands=m_cands, h2_top=h2_top,
-        bc_epochs=bc_epochs, resume=resume, seed=seed,
+        grad_steps=grad_steps, bc_epochs=bc_epochs, resume=resume, seed=seed,
     )
     models_dir = os.path.join(ROOT, "models")
     tel_dir = os.path.join(ROOT, "results", f"v{version}_telemetry")

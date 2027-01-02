@@ -25,6 +25,9 @@ static constexpr int32_t SH_FLAG_DEEP_H4       = 1 << 8; // Fast 4-turn continuo
 static constexpr int32_t SH_FLAG_CONT_H2_NASH  = 1 << 9; // Continuous 4x4 Turn-2 Mini-Nash + H=4 continuation (0 discrete bins!)
 static constexpr int32_t SH_FLAG_GM_POLISH     = 1 << 10; // Stage-1 per-ship aim (tx,ty) + target-switch coordinate polish (Etapa 1.3)
 
+struct LabStats { double waves=0, do_adds=0, s1_ms=0, opp0=0, cells=0, c2a_nn=0, h2_done=0, h2_plan=0, total_ms=0, s1_evals=0, term_cells=0, s2a_ms=0, polish=0, R1=0; };
+inline thread_local LabStats g_ls;
+inline thread_local double g_vc = 0.0;
 struct SuperHybridResult {
   std::vector<TeamPlan> plans;
   std::vector<double> matrix;
@@ -62,6 +65,7 @@ inline SuperHybridResult run_super_hybrid_search(
   const int n_my_seeds = static_cast<int>(my_seeds.size());
   if (n_my_seeds == 0 || opp_pool.empty()) return out;
 
+  if (g_lab.v[12] > 0.5 && (int)opp_pool.size() > (int)g_lab.v[12]) opp_pool.resize((size_t)g_lab.v[12]);
   const bool use_ar_t2 = (flags & SH_FLAG_AR_TURN2) != 0;
   const bool use_nash_prune = (flags & SH_FLAG_NASH_PRUNE) != 0;
   const bool use_ens_val = ((flags & SH_FLAG_ENS_VALUE) != 0) && as_net2.enabled && ens_blend > 0.0;
@@ -76,7 +80,10 @@ inline SuperHybridResult run_super_hybrid_search(
 
   Rng rng(static_cast<uint32_t>(seed));
   const auto t0 = std::chrono::steady_clock::now();
+  g_vc = 0.0; g_ls = LabStats{};
+  const double TV = g_lab.v[4];
   auto elapsed_ms = [&]() {
+    if (g_lab.v[0] > 0.5) return g_vc;
     return std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
   };
 
@@ -88,7 +95,7 @@ inline SuperHybridResult run_super_hybrid_search(
   }
   const bool is_endgame_duel = (my_alive_cnt <= 2 && opp_alive_cnt <= 2);
 
-  const int t2_samples = (h2_weight > 0.0)
+  const int t2_samples = (g_lab.v[15] > 0.5 && h2_weight > 0.0) ? (int)g_lab.v[15] : (h2_weight > 0.0)
     ? ((budget_ms >= 7500.0) ? 4 : ((budget_ms >= 350.0) ? 3 : 1))
     : 0;
   const bool do_h3_cfg = (h2_weight > 0.0 && (
@@ -103,18 +110,19 @@ inline SuperHybridResult run_super_hybrid_search(
     : (budget_ms >= 1100.0) ? 16
     : (budget_ms >= 350.0) ? (use_wide_500 ? 16 : 12) : 9;
 
+  const int max_opp_eff = (g_lab.v[6] > 0) ? (int)g_lab.v[6] : max_opp_pool;
   const double net_cost_scale = (static_cast<double>(as_net.d_model) / 128.0) *
                                 (static_cast<double>(as_net.d_model) / 128.0) *
                                 (static_cast<double>(as_net.n_layers) / 3.0);
-  const double est_fwd_ms = 0.082 * net_cost_scale * (use_ens_val ? (1.0 + 0.35 * ens_blend) : 1.0);
+  const double est_fwd_ms = (g_lab.v[7] > 0 ? g_lab.v[7] : 0.78 * net_cost_scale) * (use_ens_val ? (1.0 + 0.35 * ens_blend) : 1.0);
   const double extra_h3_fwds = do_h4_cfg ? 8.0 : (do_h3_cfg ? 4.5 : 0.0);
   const double eff_k_h2 = (top_k >= 6) ? std::max(4.0, std::ceil(top_k * 0.55)) : static_cast<double>(top_k);
-  const double est_h1_ms = (top_k * max_opp_pool * 2.0 * est_fwd_ms) / threads;
+  const double est_h1_ms = (top_k * std::max<int>(max_opp_eff, g_lab.v[8] > 0.5 ? (int)opp_pool.size() : 0) * 2.0 * est_fwd_ms) / threads;
   const double est_h2_ms = (t2_samples > 0)
-    ? (eff_k_h2 * max_opp_pool * (use_nnue_4x4 ? 3.5 : ((use_nash_prune ? 0.72 : 1.0) * (2.0 * t2_samples * t2_samples + extra_h3_fwds))) * est_fwd_ms) / threads
+    ? (eff_k_h2 * std::max<int>(max_opp_eff, g_lab.v[8] > 0.5 ? (int)opp_pool.size() : 0) * (use_nnue_4x4 ? 3.5 : ((use_nash_prune ? 0.72 : 1.0) * (2.0 * t2_samples * t2_samples + extra_h3_fwds))) * est_fwd_ms) / threads
     : 0.0;
   const double est_stage2_ms = std::min(budget_ms * 0.58, est_h1_ms + est_h2_ms);
-  const double stage1_deadline = std::max(10.0, budget_ms * 0.90 - est_stage2_ms);
+  const double stage1_deadline = (g_lab.v[10] > 0.0) ? budget_ms * g_lab.v[10] : std::max(10.0, budget_ms * 0.90 - est_stage2_ms);
 
   int evals = 0;
   auto sim_score_fast = [&](const TeamPlan& my_p, const TeamPlan& opp_p) {
@@ -122,7 +130,7 @@ inline SuperHybridResult run_super_hybrid_search(
     Move combined[7];
     if (team == 1) combine_moves_fn(my_p, opp_p, combined);
     else combine_moves_fn(opp_p, my_p, combined);
-    resolve_turn_fn(sim, combined);
+    resolve_turn_fn(sim, combined); g_vc += g_lab.v[1];
     return eval_tac_fn(sim);
   };
 
@@ -138,9 +146,10 @@ inline SuperHybridResult run_super_hybrid_search(
       if (v < mn) mn = v;
       sm += v;
     }
-    return 0.65 * mn + 0.35 * (sm / std::max<size_t>(1, opp_pool.size()));
+    return g_lab.v[5] * mn + (1.0-g_lab.v[5]) * (sm / std::max<size_t>(1, opp_pool.size()));
   };
 
+  g_ls.opp0 = (double)opp_pool.size();
   // Stage 1: Evolution + Double Oracle counter-search
   std::vector<TeamPlan> init_plans(pop_size);
   for (int i = 0; i < pop_size; ++i) {
@@ -157,7 +166,7 @@ inline SuperHybridResult run_super_hybrid_search(
   std::sort(pop.begin(), pop.end(), [](const ScoredPlan& a, const ScoredPlan& b) { return a.fitness > b.fitness; });
 
   for (int wave = 0; elapsed_ms() < stage1_deadline; ++wave) {
-    const int phase = wave % 10;
+    const int phase = wave % 10; g_ls.waves += 1;
     for (int gen = 0; gen < 3 && elapsed_ms() < stage1_deadline; ++gen) {
       const double sp = std::max(6.0, 48.0 * std::pow(0.84, phase * 2 + gen));
       const double sa = std::max(4.0, 28.0 * std::pow(0.84, phase * 2 + gen));
@@ -180,7 +189,7 @@ inline SuperHybridResult run_super_hybrid_search(
       std::sort(pop.begin(), pop.end(), [](const ScoredPlan& a, const ScoredPlan& b) { return a.fitness > b.fitness; });
     }
 
-    if (elapsed_ms() < stage1_deadline && static_cast<int>(opp_pool.size()) < max_opp_pool) {
+    if (elapsed_ms() < stage1_deadline && static_cast<int>(opp_pool.size()) < max_opp_eff) {
       const int check_n = std::min<int>(8, pop.size());
       double pw[16] = {0.0};
       if (use_nash_counter && check_n >= 2) {
@@ -222,7 +231,7 @@ inline SuperHybridResult run_super_hybrid_search(
       evals += counter_cands * check_n;
       int best_c = 0;
       for (int c = 1; c < counter_cands; ++c) if (cand_vals[c] < cand_vals[best_c]) best_c = c;
-      opp_pool.push_back(cand_ops[best_c]);
+      opp_pool.push_back(cand_ops[best_c]); g_ls.do_adds += 1;
       #pragma omp parallel for schedule(dynamic) if(threads > 1) num_threads(threads)
       for (int i = 0; i < static_cast<int>(pop.size()); ++i) pop[i].fitness = eval_my_fast(pop[i].plan);
       evals += static_cast<int>(pop.size()) * static_cast<int>(opp_pool.size());
@@ -230,6 +239,7 @@ inline SuperHybridResult run_super_hybrid_search(
     }
   }
 
+  g_ls.s1_ms = elapsed_ms(); g_ls.s1_evals = evals;
   // Optional Stage-1 local per-ship coordinate & weapon-swap polish on top 4 elites
   if (use_coord_polish && !pop.empty() && elapsed_ms() < budget_ms * 0.88) {
     const int base_id = (team == 1) ? 1 : 4;
@@ -382,7 +392,7 @@ inline SuperHybridResult run_super_hybrid_search(
   int as_evals = 0;
   const int total_cells = final_k * final_m;
   const bool do_h2_cfg = (h2_weight > 0.0 && t2_samples >= 1);
-  const double v1_blend = do_h2_cfg ? (as_value_blend * 0.25) : as_value_blend;
+  const double v1_blend = do_h2_cfg ? (as_value_blend * (g_lab.v[14] > 0.0 ? g_lab.v[14] : 0.25)) : as_value_blend;
   const double hard_deadline = budget_ms * 0.96;
 
   std::vector<State> sim1_cache(total_cells);
@@ -400,13 +410,13 @@ inline SuperHybridResult run_super_hybrid_search(
     Move combined[7];
     if (team == 1) combine_moves_fn(final_plans[i], opp_pool[j], combined);
     else combine_moves_fn(opp_pool[j], final_plans[i], combined);
-    resolve_turn_fn(sim1, combined);
+    resolve_turn_fn(sim1, combined); g_vc += g_lab.v[1];
     evals += 1;
     sim1_cache[idx] = sim1;
 
     if (sim1.outcome != 0) {
-      sim1_terminal[idx] = 1;
-      const double tv = (sim1.outcome == 3) ? 0.0 : ((sim1.outcome == team) ? 10000.0 : -10000.0);
+      sim1_terminal[idx] = 1; g_ls.term_cells += 1;
+      const double tv = (sim1.outcome == 3) ? 0.0 : ((sim1.outcome == team) ? TV : -TV);
       score1_cache[idx] = tv;
       mat_buf[idx] = tv;
       continue;
@@ -424,8 +434,8 @@ inline SuperHybridResult run_super_hybrid_search(
 
     double v1_as = 0.0;
     if (need_as_fwd) {
-      as_net.forward_state_pair(sim1, team, out1_my_cache[idx], enemy_team, out1_opp_cache[idx], do_h2_cfg);
-      out1_valid[idx] = 1;
+      as_net.forward_state_pair(sim1, team, out1_my_cache[idx], enemy_team, out1_opp_cache[idx], do_h2_cfg); g_vc += g_lab.v[2];
+      out1_valid[idx] = 1; g_ls.c2a_nn += 1;
       as_evals += 2;
       v1_as = 0.5 * (static_cast<double>(out1_my_cache[idx].value) - static_cast<double>(out1_opp_cache[idx].value)) * 1800.0;
       if (use_ens_val) {
@@ -458,6 +468,7 @@ inline SuperHybridResult run_super_hybrid_search(
     mat_buf[idx] = s1;
   }
 
+  g_ls.s2a_ms = elapsed_ms();
   // Stage 2C (Experiment E2 & E3 & Phase 4): Fast Continuous Multi-Turn Physics+NNUE Rollouts (H=4/5) or Continuous 4x4 Turn-2 Mini-Nash
   if ((use_deep_h4 || use_cont_h2_nash) && elapsed_ms() < budget_ms * 0.94) {
     auto make_cont_rollout_plan = [&](const State& st, int tm, int rep, Rng& lrng) {
@@ -633,10 +644,10 @@ inline SuperHybridResult run_super_hybrid_search(
             State sim2 = sim1;
             if (team == 1) combine_moves_fn(my_t2[a], opp_t2[b], combined);
             else combine_moves_fn(opp_t2[b], my_t2[a], combined);
-            resolve_turn_fn(sim2, combined);
+            resolve_turn_fn(sim2, combined); g_vc += g_lab.v[1];
             evals += 1;
             if (sim2.outcome != 0) {
-              sub[a][b] = (sim2.outcome == 3) ? 0.0 : ((sim2.outcome == team) ? 10000.0 : -10000.0);
+              sub[a][b] = (sim2.outcome == 3) ? 0.0 : ((sim2.outcome == team) ? TV : -TV);
             } else {
               sub[a][b] = eval_tac_fn(sim2);
               sim2_arr[a][b] = sim2;
@@ -661,10 +672,10 @@ inline SuperHybridResult run_super_hybrid_search(
             TeamPlan po = make_cont_rollout_plan(sim, enemy_team, (t + 1) % 3, lrng);
             if (team == 1) combine_moves_fn(pm, po, combined);
             else combine_moves_fn(po, pm, combined);
-            resolve_turn_fn(sim, combined);
+            resolve_turn_fn(sim, combined); g_vc += g_lab.v[1];
             evals += 1;
             if (sim.outcome != 0) {
-              v_deep = 0.65 * v_h2 + 0.35 * disc * ((sim.outcome == 3) ? 0.0 : ((sim.outcome == team) ? 10000.0 : -10000.0));
+              v_deep = 0.65 * v_h2 + 0.35 * disc * ((sim.outcome == 3) ? 0.0 : ((sim.outcome == team) ? TV : -TV));
               term = true;
               break;
             }
@@ -694,10 +705,10 @@ inline SuperHybridResult run_super_hybrid_search(
           TeamPlan p_op = make_cont_rollout_plan(sim, enemy_team, (rep + 1) % REPS, lrng);
           if (team == 1) combine_moves_fn(p_my, p_op, combined);
           else combine_moves_fn(p_op, p_my, combined);
-          resolve_turn_fn(sim, combined);
+          resolve_turn_fn(sim, combined); g_vc += g_lab.v[1];
           evals += 1;
           if (sim.outcome != 0) {
-            const double tv = (sim.outcome == 3) ? 0.0 : ((sim.outcome == team) ? 10000.0 : -10000.0);
+            const double tv = (sim.outcome == 3) ? 0.0 : ((sim.outcome == team) ? TV : -TV);
             val = disc * tv;
             term = true;
             break;
@@ -714,7 +725,8 @@ inline SuperHybridResult run_super_hybrid_search(
   }
 
   // Stage 2B: Nash-Support Row & Active-Column Pruning + Selective H=2/H=3/H=4
-  if (do_h2_cfg && elapsed_ms() < budget_ms * 0.90) {
+  const double G2 = (g_lab.v[11] > 0.0) ? g_lab.v[11] : 0.90;
+  if (do_h2_cfg && elapsed_ms() < budget_ms * G2) {
     std::vector<int> row_order(final_k);
     std::vector<double> row_rank(final_k, 0.0);
     std::vector<double> col_prob(final_m, 1.0 / std::max(1, final_m));
@@ -762,12 +774,12 @@ inline SuperHybridResult run_super_hybrid_search(
     }
 
     std::vector<uint8_t> cell_h2_done(total_cells, 0);
-    const int n_deep = static_cast<int>(deep_cells.size());
+    const int n_deep = static_cast<int>(deep_cells.size()); g_ls.h2_plan = n_deep;
     #pragma omp parallel for schedule(dynamic) reduction(+:as_evals,evals) if(threads > 1) num_threads(threads)
     for (int di = 0; di < n_deep; ++di) {
       const int idx = deep_cells[di];
       const double now_ms = elapsed_ms();
-      if (now_ms >= budget_ms * 0.94) continue;
+      if (now_ms >= budget_ms * std::max(0.94, G2)) continue;
 
       const State& sim1 = sim1_cache[idx];
       const double score1 = score1_cache[idx];
@@ -799,10 +811,10 @@ inline SuperHybridResult run_super_hybrid_search(
             State sim2 = sim1;
             if (team == 1) combine_moves_fn(my_t2[a], opp_t2[b], combined);
             else combine_moves_fn(opp_t2[b], my_t2[a], combined);
-            resolve_turn_fn(sim2, combined);
+            resolve_turn_fn(sim2, combined); g_vc += g_lab.v[1];
             evals += 1;
             if (sim2.outcome != 0) {
-              const double tv = (sim2.outcome == 3) ? 0.0 : ((sim2.outcome == team) ? 10000.0 : -10000.0);
+              const double tv = (sim2.outcome == 3) ? 0.0 : ((sim2.outcome == team) ? TV : -TV);
               sub_mat[a][b] = tv;
               tac_mat[a][b] = tv;
             } else {
@@ -841,7 +853,7 @@ inline SuperHybridResult run_super_hybrid_search(
         for (int ci = 0; ci < n_refine; ++ci) {
           const int a = cands[ci].a;
           const int b = cands[ci].b;
-          as_net.forward_state_pair(sim2_arr[a][b], team, out2_my_arr[a][b], enemy_team, out2_opp_arr[a][b], ci < 2);
+          as_net.forward_state_pair(sim2_arr[a][b], team, out2_my_arr[a][b], enemy_team, out2_opp_arr[a][b], ci < 2); g_vc += g_lab.v[2];
           as_evals += 2;
           const double v2_as = 0.5 * (static_cast<double>(out2_my_arr[a][b].value) -
                                       static_cast<double>(out2_opp_arr[a][b].value)) * 1800.0;
@@ -877,14 +889,14 @@ inline SuperHybridResult run_super_hybrid_search(
             State sim3 = sim2;
             if (team == 1) combine_moves_fn(my_t3, opp_t3, combined);
             else combine_moves_fn(opp_t3, my_t3, combined);
-            resolve_turn_fn(sim3, combined);
+            resolve_turn_fn(sim3, combined); g_vc += g_lab.v[1];
             evals += 1;
             double s3 = 0.0;
             if (sim3.outcome != 0) {
-              s3 = (sim3.outcome == 3) ? 0.0 : ((sim3.outcome == team) ? 10000.0 : -10000.0);
+              s3 = (sim3.outcome == 3) ? 0.0 : ((sim3.outcome == team) ? TV : -TV);
             } else {
               NetOut out3_my{}, out3_opp{};
-              as_net.forward_state_pair(sim3, team, out3_my, enemy_team, out3_opp, false);
+              as_net.forward_state_pair(sim3, team, out3_my, enemy_team, out3_opp, false); g_vc += g_lab.v[2];
               as_evals += 2;
               const double v3_as = 0.5 * (static_cast<double>(out3_my.value) - static_cast<double>(out3_opp.value)) * 1800.0;
               const double v3_tac = eval_tac_fn(sim3);
@@ -908,7 +920,7 @@ inline SuperHybridResult run_super_hybrid_search(
 
         const double score2 = solve_mini_nash(sub_mat, R);
         mat_buf[idx] = (1.0 - h2_weight) * score1 + h2_weight * score2;
-        cell_h2_done[idx] = 1;
+        cell_h2_done[idx] = 1; g_ls.h2_done += 1;
         continue;
       }
 
@@ -937,14 +949,14 @@ inline SuperHybridResult run_super_hybrid_search(
           State sim2 = sim1;
           if (team == 1) combine_moves_fn(my_t2[a], opp_t2[b], combined);
           else combine_moves_fn(opp_t2[b], my_t2[a], combined);
-          resolve_turn_fn(sim2, combined);
+          resolve_turn_fn(sim2, combined); g_vc += g_lab.v[1];
           evals += 1;
 
           if (sim2.outcome != 0) {
-            sub_mat[a][b] = (sim2.outcome == 3) ? 0.0 : ((sim2.outcome == team) ? 10000.0 : -10000.0);
+            sub_mat[a][b] = (sim2.outcome == 3) ? 0.0 : ((sim2.outcome == team) ? TV : -TV);
           } else {
             NetOut out2_my{}, out2_opp{};
-            as_net.forward_state_pair(sim2, team, out2_my, enemy_team, out2_opp, do_h3);
+            as_net.forward_state_pair(sim2, team, out2_my, enemy_team, out2_opp, do_h3); g_vc += g_lab.v[2];
             as_evals += 2;
             double v2_as = 0.5 * (static_cast<double>(out2_my.value) - static_cast<double>(out2_opp.value)) * 1800.0;
             if (use_ens_val && (a == 0 && b == 0)) {
@@ -993,15 +1005,15 @@ inline SuperHybridResult run_super_hybrid_search(
             State sim3 = sim2;
             if (team == 1) combine_moves_fn(my_t3, opp_t3, combined);
             else combine_moves_fn(opp_t3, my_t3, combined);
-            resolve_turn_fn(sim3, combined);
+            resolve_turn_fn(sim3, combined); g_vc += g_lab.v[1];
             evals += 1;
 
             double s3 = 0.0;
             if (sim3.outcome != 0) {
-              s3 = (sim3.outcome == 3) ? 0.0 : ((sim3.outcome == team) ? 10000.0 : -10000.0);
+              s3 = (sim3.outcome == 3) ? 0.0 : ((sim3.outcome == team) ? TV : -TV);
             } else {
               NetOut out3_my{}, out3_opp{};
-              as_net.forward_state_pair(sim3, team, out3_my, enemy_team, out3_opp, do_h4);
+              as_net.forward_state_pair(sim3, team, out3_my, enemy_team, out3_opp, do_h4); g_vc += g_lab.v[2];
               as_evals += 2;
               const double v3_as = 0.5 * (static_cast<double>(out3_my.value) - static_cast<double>(out3_opp.value)) * 1800.0;
               const double v3_tac = eval_tac_fn(sim3);
@@ -1013,14 +1025,14 @@ inline SuperHybridResult run_super_hybrid_search(
                 State sim4 = sim3;
                 if (team == 1) combine_moves_fn(my_t4, opp_t4, combined);
                 else combine_moves_fn(opp_t4, my_t4, combined);
-                resolve_turn_fn(sim4, combined);
+                resolve_turn_fn(sim4, combined); g_vc += g_lab.v[1];
                 evals += 1;
                 double s4 = 0.0;
                 if (sim4.outcome != 0) {
-                  s4 = (sim4.outcome == 3) ? 0.0 : ((sim4.outcome == team) ? 10000.0 : -10000.0);
+                  s4 = (sim4.outcome == 3) ? 0.0 : ((sim4.outcome == team) ? TV : -TV);
                 } else {
                   NetOut out4_my{}, out4_opp{};
-                  as_net.forward_state_pair(sim4, team, out4_my, enemy_team, out4_opp, false);
+                  as_net.forward_state_pair(sim4, team, out4_my, enemy_team, out4_opp, false); g_vc += g_lab.v[2];
                   as_evals += 2;
                   const double v4_as = 0.5 * (static_cast<double>(out4_my.value) - static_cast<double>(out4_opp.value)) * 1800.0;
                   const double v4_tac = eval_tac_fn(sim4);
@@ -1049,7 +1061,7 @@ inline SuperHybridResult run_super_hybrid_search(
         score2 = solve_mini_nash(sub_mat, R);
       }
       mat_buf[idx] = (1.0 - h2_weight) * score1 + h2_weight * score2;
-      cell_h2_done[idx] = 1;
+      cell_h2_done[idx] = 1; g_ls.h2_done += 1;
     }
 
     // Calibração de escala H=1 -> H=2 nas células/linhas podadas (mantém TODAS as linhas no Nash!)
@@ -1079,6 +1091,7 @@ inline SuperHybridResult run_super_hybrid_search(
     }
   }
 
+  g_ls.total_ms = elapsed_ms(); g_ls.cells = total_cells;
   out.plans = std::move(final_plans);
   out.matrix = std::move(mat_buf);
   out.top_k = final_k;

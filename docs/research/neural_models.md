@@ -102,6 +102,15 @@ Replacing scalar MSE with HL-Gauss eliminates gradient saturation near $\pm 1$ a
 2. **Masked Active-Token Pooling:** Averages `final_norm(H)` strictly over active tokens (`obs[:, :, 0] > 0.5`), preventing empty asteroid slots in `C0`/`C2` from diluting ship representations.
 3. **Training-Only Auxiliary Physics & Opponent Heads (`0.00 ms` CPU cost):** During GPU training, auxiliary heads on the trunk predict next-turn per-ship damage (`aux_dmg`, 6 floats), next-turn kills (`aux_kill`, 6 logits), and opponent 3-ship actions (`aux_opp_*`). All `aux_*` parameters are stripped during `.bin` export.
 
+### 3.6 ThorNet-v10 (Physics-Aware Inputs, Key-Padding Mask, Nash Edges & Strategic Plan Head)
+`ThorNet-v10` (`gpu_pack/thornet.py`, `engine/native/nn/thornet_cpp.hpp`, default `fast` preset: `d_model=96, n_layers=2, n_heads=4, ff_dim=256, coord_dim=64`, ~238k inference params) directly addresses every representation and architecture flaw identified by the 32,000-game audit:
+
+1. **Enriched & Corrected `12 × 28` Input Tensor:** Fixes `asteroids[0]` phantom cover/mobility (`k >= 1` only) and appends 4 explicit features per token: `side` (`+1` Team 1 / `-1` Team 2), `is_ship3` (SWF `mortas2` rule ship), `ship3_alive`, and normalized distance to arena walls (`edge_dist_norm`).
+2. **Key-Padding Attention Mask:** Adds `-1e4` attention bias to inactive key tokens (`obs[:, :, 0] <= 0.5`) in every layer, eliminating the `10–19%` attention previously wasted on empty slots.
+3. **12-Channel Physics Edge-Biased Attention ($E \in \mathbb{R}^{12 \times 12 \times 12}$):** Extends v9's 10 geometric channels with exact interpolated **Nash damage per shot** (`EXPO_T[weapon][target_model][dist] / 300`, zeroed on `los_blocked` for Torpedo/Triple) and **allied pincer crossfire angle** around the enemy centroid.
+4. **8-Intention Strategic Plan Head (`PLAN_BINS = 8`):** Predicts 8 high-level tactical intentions from `pooled` and initializes the autoregressive 3-ship coordination context via `ctx = plan_emb(plan_id)`.
+5. **Exact HL-Gauss 51-Bin Centers:** Aligns bin expectation support to exact bin centers `-1 + (k + 0.5) * (2 / 51)` (`-0.9804 .. +0.9804`) with `sigma = 0.75 * bin_width` (`0.0294`).
+
 ---
 
 ## 4. NNUE (`agents/hybrid/nn_core.js`, `engine/native/core/features.hpp`)

@@ -1,40 +1,32 @@
-# Research Implementations & Findings
+# Research Implementations & Audited Findings
 
-This directory documents the **specific** search algorithms, neural network architectures, training pipelines, and empirical results currently implemented on top of the `thorvarium-ai` platform (`../architecture.md`).
+This directory documents the search algorithms, neural architectures, and training pipelines built on top of `thorvarium-ai` (`../architecture.md`).
 
-These implementations are replaceable: adding a new model family or training loop should add or update documents here without requiring changes to the top-level platform docs (`README.md`, `docs/game.md`, `docs/architecture.md`, `docs/evaluation.md`).
+## Audited Benchmark Standings (Post-Audit Protocol)
+
+A 32,000-game independent audit identified three distortions in earlier ladders (`results/bench_v7_ladder.md`, `results/bench_v9_ladder.md`, `results/bench_v9_time_scaling.md`):
+1. **Tail-anchor drift:** Anchoring at `legacy-dificil` (`hardcore` won `29-1-0`) injected `±200 Elo` of scale noise across runs.
+2. **Search-vs-own-pure leakage:** Linking `vX-100ms` to `vX-pure` gave `99–100%` winrates because the search seeded opponent candidate `0` from its own deterministic network.
+3. **Underpowered samples:** `6–8` games per cell in the `500 ms / 2s / 5s` study were far below the ~350–970 games required to resolve 30–50 Elo differences.
+
+Under the audited protocol (420–240 mirrored games per matchup, paired bootstrap 95% CIs, zero self-leakage):
+
+| Comparison | Budget | Games | Winrate | Direct Elo | 95% CI |
+| :--- | ---: | ---: | ---: | ---: | :---: |
+| `v7-h2` vs `v8-h2` (pre-patch) | 100 ms | 420 | 51.4% | +10 | `[-17, +41]` (tie) |
+| `v7-h2` vs `v9-h2` (pre-patch) | 100 ms | 420 | 45.7% | -30 | `[-60, +2]` (tie) |
+| `v8-h2` vs `v9-h2` (pre-patch) | 100 ms | 420 | 49.9% | -1 | `[-30, +28]` (tie) |
+| **Patched search (`nnue_v10` + DO fix + victory=2000) vs `v7-h2`** | **100 ms** | **240** | **63.1%** | **+93** | **`[+54, +132]`** |
+| **Patched search vs `v8-h2`** | **100 ms** | **240** | **61.3%** | **+80** | **`[+41, +119]`** |
+| **Patched search vs `v9-h2`** | **100 ms** | **240** | **62.5%** | **+89** | **`[+51, +127]`** |
+| **Patched search vs `v7-h2`** | **500 ms** | **240** | **67.1%** | **+124** | **`[+80, +168]`** |
+
+All three search fixes (`models/nnue_v10.json` 108-feature evaluator, initial `opp_pool` trimmed to `9` with Double Oracle expanding to `14`, terminal victory scale `2000`, and calibrated `est_fwd_ms`) are now active by default in the repository.
 
 ## Contents
 
-- [search_methods.md](search_methods.md) — Simultaneous-move payoff matrices, Regret Matching+ (CFR+), two-stage evolutionary Double Oracle search (`Super-Hybrid`), search ablation flags (`flags=25`), and `SM-MCTS`.
-- [neural_models.md](neural_models.md) — Model families implemented in C++17/PyTorch: discrete autoregressive Entity Transformers (`ThorNet-v7`, `ThorNet-v8` with HL-Gauss 51-bin value head), compact `NNUE` MLP evaluators, and legacy `AlphaStar v1–v5` / `AlphaZero v6` architectures.
-- [training_pipeline.md](training_pipeline.md) — Current CUDA self-play + behavioral cloning warm-start trainer (`gpu_pack/train_thornet.py`), telemetry, full connected-ladder standings (`results/bench_v7_ladder.md`), and analysis of the `225k + 4×4` structural ceiling.
+- [search_methods.md](search_methods.md) — Simultaneous payoff matrices, CFR+, audited `Super-Hybrid` Double Oracle fixes, `nnue_v10` (108 features + Nash exposure), and `SM-MCTS`.
+- [neural_models.md](neural_models.md) — `ThorNet-v7`, `v8`, `v9`, and **`ThorNet-v10`** (12×28 inputs with side/ship-3/edge-dist, key-padding mask, 12-channel Nash+pincer edge attention, 8-intention strategic plan head, exact HL-Gauss bin centers), plus `NNUE` and legacy families.
+- [training_pipeline.md](training_pipeline.md) — GPU CUDA self-play, `v10` 4-mirror augmentation, decaying `0.70→0.90` outcome target blend, `grad_steps=8`, and SIB evaluation.
 
-## Summary of Current Standings
-
-From the 696-game connected ladder (`results/bench_v9_ladder.md`, anchored at `legacy-dificil = 1000`, all `h2` agents using `flags=25`):
-
-| Agent | Paradigm | Time Budget | Elo (BT-MLE) | Glicko-2 (±2RD) |
-| :--- | :--- | ---: | ---: | ---: |
-| `v8-500ms` | `ThorNet-v8.1` (HL-Gauss, 225k) + `Super-Hybrid` H=2 | 500 ms | **3001** | 3026 ± 106 |
-| `v7-500ms` | `ThorNet-v7` (220k) + `Super-Hybrid` H=2 | 500 ms | **2995** | 3015 ± 94 |
-| `v9-500ms` | `ThorNet-v9` (`medium`, 684k, relational + aux) + `Super-Hybrid` H=2 | 500 ms | **2977** | 2983 ± 94 |
-| `v5-500ms` | `AlphaStar-v5` + `Super-Hybrid` H=2 | 500 ms | **2958** | 2943 ± 146 |
-| **`v9-100ms`** | **`ThorNet-v9` (`medium`) + `Super-Hybrid` H=2** | **100 ms** | **2878** | **2894 ± 110** |
-| `v7-100ms` | `ThorNet-v7` + `Super-Hybrid` H=2 | 100 ms | **2844** | 2844 ± 96 |
-| `v8-100ms` | `ThorNet-v8.1` + `Super-Hybrid` H=2 | 100 ms | **2839** | 2829 ± 110 |
-| `v5-100ms` | `AlphaStar-v5` + `Super-Hybrid` H=2 | 100 ms | **2816** | 2802 ± 204 |
-| `v7-pure` | `ThorNet-v7` forward pass only | ~0.3 ms | **2211** | 2247 ± 90 |
-| `v8-pure` | `ThorNet-v8.1` forward pass only | ~0.3 ms | **2179** | 2164 ± 116 |
-| `v5-pure` | `AlphaStar-v5` forward pass only | ~1.2 ms | **2132** | 2150 ± 114 |
-| `v9-pure` | `ThorNet-v9` (`medium`) forward pass only | ~1.0 ms | **2120** | 2076 ± 104 |
-| `nnue-v7-100ms` | `NNUE` + Double Oracle H=1 | 100 ms | **1949** | 1962 ± 150 |
-| `v6-pure` | `AlphaZero-v6` forward pass only | ~1.8 ms | **1925** | 1799 ± 210 |
-| `hardcore` | Hand-crafted heuristic | ~5 ms | **1591** | 1567 ± 184 |
-| `legacy-dificil` | Original game AI (anchor) | ~1 ms | **1000** | 807 ± 296 |
-
-For the full turn-by-turn strategic autopsy of `ThorNet-v9` (winning strategies, failure patterns, and arsenal matrix), see [`../../results/bench_v9_strategy_analysis.md`](../../results/bench_v9_strategy_analysis.md).
-
-For deep-search time-scaling (`500 ms` / `2s` / `5s`, 174 mirrored games comparing `v7`, `v8`, and `v9`), see [`../../results/bench_v9_time_scaling.md`](../../results/bench_v9_time_scaling.md) — where `v8-5s` reaches **3046 Elo** (`+92 Elo` over `v8-500ms`, `#1 overall`) due to HL-Gauss value calibration (`MSE = 0.0208`), while `v7-5s` degrades (`2907 Elo`) from scalar `tanh` over-searching.
-
-Historical experiment devlogs are preserved under [`../archive/`](../archive/).
+Historical devlogs are preserved under [`../archive/`](../archive/).

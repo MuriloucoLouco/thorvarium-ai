@@ -23,16 +23,20 @@ namespace thor {
 struct V7NetCPP {
   static constexpr int S = 12;
   static constexpr int IN_DIM = 24;
-  static constexpr int OBS_FLAT = S * IN_DIM; // 288
+  static constexpr int MAX_IN_DIM = 28;
+  static constexpr int OBS_FLAT = S * IN_DIM; // 288 (v7-v9)
+  static constexpr int MAX_OBS_FLAT = S * MAX_IN_DIM; // 336 (v10)
   static constexpr int MOVE_BINS = 33;
   static constexpr int TGT_BINS = 3;
   static constexpr int LEAD_BINS = 9;
   static constexpr int WEP_BINS = 2;
+  static constexpr int PLAN_BINS = 8;
   static constexpr int MAX_D = 256;
   static constexpr int MAX_FF = 1024;
   static constexpr int MAX_C = 128;
   static constexpr int MAX_VBINS = 101;
   static constexpr int EDGE_DIM = 10;
+  static constexpr int MAX_EDGE_DIM = 12;
   static constexpr int EDGE_HID = 32;
   static constexpr int MAX_LH = 48; // up to 6 layers x 8 heads
 
@@ -41,7 +45,10 @@ struct V7NetCPP {
   bool use_coord = true;
   bool v8_geom = false;
   bool v9_rel = false;
+  bool v10_mode = false;
 
+  int in_dim = 24;
+  int edge_dim = 10;
   int d_model = 96;
   int n_heads = 4;
   int head_dim = 24;
@@ -67,6 +74,8 @@ struct V7NetCPP {
   int off_val_fc2_w = 0, off_val_fc2_b = 0;
   int off_edge_fc1_w = 0, off_edge_fc1_b = 0;
   int off_edge_fc2_w = 0, off_edge_fc2_b = 0;
+  int off_plan_head_w = 0, off_plan_head_b = 0;
+  int off_plan_emb = 0;
   int expected_len = 0;
 
   struct Output {
@@ -89,7 +98,7 @@ struct V7NetCPP {
   static inline V7NetCPP from_weights(const float* ptr, size_t len,
                                       int d_model = 96, int n_heads = 4, int n_layers = 2,
                                       int ff_dim = 256, int coord_dim = 64,
-                                      int value_bins = 1, bool v8_geom = false, bool v9_rel = false) {
+                                      int value_bins = 1, bool v8_geom = false, bool v9_rel = false, bool v10_mode = false) {
     V7NetCPP net{};
     if (!ptr || d_model <= 0 || d_model > MAX_D || n_heads <= 0 || d_model % n_heads != 0 ||
         n_layers <= 0 || ff_dim <= 0 || ff_dim > MAX_FF || coord_dim <= 0 || coord_dim > MAX_C ||
@@ -104,8 +113,11 @@ struct V7NetCPP {
     net.ff_dim = ff_dim;
     net.coord_dim = coord_dim;
     net.value_bins = value_bins;
-    net.v8_geom = v8_geom || v9_rel;
-    net.v9_rel = v9_rel;
+    net.v8_geom = v8_geom || v9_rel || v10_mode;
+    net.v9_rel = v9_rel || v10_mode;
+    net.v10_mode = v10_mode;
+    net.in_dim = v10_mode ? MAX_IN_DIM : IN_DIM;
+    net.edge_dim = v10_mode ? MAX_EDGE_DIM : EDGE_DIM;
 
     const int D = d_model;
     const int FF = ff_dim;
@@ -113,7 +125,7 @@ struct V7NetCPP {
     int off = 0;
 
     net.off_slot_emb = off; off += S * D;
-    net.off_in_proj_w = off; off += D * IN_DIM;
+    net.off_in_proj_w = off; off += D * net.in_dim;
     net.off_in_proj_b = off; off += D;
     net.off_in_norm_w = off; off += D;
     net.off_in_norm_b = off; off += D;
@@ -159,12 +171,17 @@ struct V7NetCPP {
     net.off_val_fc2_w = off; off += value_bins * D;
     net.off_val_fc2_b = off; off += value_bins;
 
-    if (v9_rel) {
+    if (net.v9_rel) {
       const int LH = n_layers * n_heads;
-      net.off_edge_fc1_w = off; off += EDGE_HID * EDGE_DIM;
+      net.off_edge_fc1_w = off; off += EDGE_HID * net.edge_dim;
       net.off_edge_fc1_b = off; off += EDGE_HID;
       net.off_edge_fc2_w = off; off += LH * EDGE_HID;
       net.off_edge_fc2_b = off; off += LH;
+      if (v10_mode) {
+        net.off_plan_head_w = off; off += PLAN_BINS * D;
+        net.off_plan_head_b = off; off += PLAN_BINS;
+        net.off_plan_emb = off; off += PLAN_BINS * C;
+      }
     }
 
     net.expected_len = off;
@@ -172,9 +189,9 @@ struct V7NetCPP {
     return net;
   }
 
-  // Exact CPU port of write_obs_v7_12x24_dev in gpu_pack/thorvarium_cuda.cu
+  // Exact CPU port of write_obs_v7_12x24_dev / write_obs_v10_12x28_dev in gpu_pack/thorvarium_cuda.cu
   // Fast path: skips asteroid/BH raycasts when absent (C0) and avoids redundant work.
-  static inline void encode_obs_v7(const State& st, int team, float* __restrict__ out, bool v8_geom = false) {
+  static inline void encode_obs_v7(const State& st, int team, float* __restrict__ out, bool v8_geom = false, bool v10_mode = false) {
     static constexpr double COS12[12] = {
       1.0, 0.86602540, 0.5, 0.0, -0.5, -0.86602540,
       -1.0, -0.86602540, -0.5, 0.0, 0.5, 0.86602540
@@ -184,8 +201,11 @@ struct V7NetCPP {
       0.0, -0.5, -0.86602540, -1.0, -0.86602540, -0.5
     };
 
-    std::memset(out, 0, sizeof(float) * OBS_FLAT);
+    const int in_d = v10_mode ? MAX_IN_DIM : IN_DIM;
+    std::memset(out, 0, sizeof(float) * S * in_d);
     const float flip = (team == 2) ? -1.0f : 1.0f;
+    const float side_val = (team == 1) ? 1.0f : -1.0f;
+    const float ship3_alive_val = st.ships[3].alive ? 1.0f : 0.0f;
     const double cx = ARENA_MIN_X + ARENA_WIDTH * 0.5;
     const double cy = ARENA_MIN_Y + ARENA_HEIGHT * 0.5;
     const double inv_hw = 1.0 / (ARENA_WIDTH * 0.5);
@@ -193,7 +213,8 @@ struct V7NetCPP {
     const float rnd_n = std::min(1.0f, static_cast<float>(st.round) * (1.0f / 30.0f));
     const float is_c1 = (st.cenario == 1) ? 1.0f : 0.0f;
     const float is_c2 = (st.cenario == 2) ? 1.0f : 0.0f;
-    const bool has_ast = (st.n_asteroids > 0);
+    const int ast_start = v10_mode ? 1 : 0; // v10 fixes ast0 phantom cover/collision bug
+    const bool has_ast = (st.n_asteroids > ast_start);
     const bool has_bh = st.has_bh;
 
     int own_idx[3], opp_idx[3];
@@ -217,10 +238,14 @@ struct V7NetCPP {
     const double max_y_pad = ARENA_MAX_Y - 15.0;
 
     auto write_ship_tok = [&](int tok_i, const Ship& s, bool is_enemy, const int opp_list[3]) {
-      float* t = out + tok_i * IN_DIM;
+      float* t = out + tok_i * in_d;
       t[21] = rnd_n;
       t[22] = is_c1;
       t[23] = is_c2;
+      if (v10_mode) {
+        t[24] = side_val;
+        t[26] = ship3_alive_val;
+      }
       if (!s.alive) return;
       const double sx = (is_enemy && s.cloaked) ? s.prev_x : s.x;
       const double sy = (is_enemy && s.cloaked) ? s.prev_y : s.y;
@@ -264,7 +289,7 @@ struct V7NetCPP {
             const double ty = sy + sa * dist;
             bool ok = (tx >= min_x_pad && tx <= max_x_pad && ty >= min_y_pad && ty <= max_y_pad);
             if (ok && has_ast) {
-              for (int a = 0; a < st.n_asteroids; ++a) {
+              for (int a = ast_start; a < st.n_asteroids; ++a) {
                 if (segment_hits_aabb_pad(sx, sy, tx, ty, st.asteroids[a].aabb, 18.0)) { ok = false; break; }
               }
             }
@@ -285,7 +310,7 @@ struct V7NetCPP {
           cnt++;
           const double ox = (!is_enemy && o.cloaked) ? o.prev_x : o.x;
           const double oy = (!is_enemy && o.cloaked) ? o.prev_y : o.y;
-          for (int a = 0; a < st.n_asteroids; ++a) {
+          for (int a = ast_start; a < st.n_asteroids; ++a) {
             if (segment_hits_aabb_pad(sx, sy, ox, oy, st.asteroids[a].aabb, 6.0)) { blk++; break; }
           }
         }
@@ -296,6 +321,11 @@ struct V7NetCPP {
       t[12] = is_enemy ? (s.cloaked ? 1.0f : 0.0f) : (s.can_cloak ? 1.0f : 0.0f);
       if (s.arma1 >= 1 && s.arma1 <= 8) t[12 + s.arma1] = 1.0f;
       if (s.arma2 >= 1 && s.arma2 <= 8) t[12 + s.arma2] = 1.0f;
+      if (v10_mode) {
+        t[25] = (s.id == 3) ? 1.0f : 0.0f;
+        const double ed = std::min({sx - ARENA_MIN_X, ARENA_MAX_X - sx, sy - ARENA_MIN_Y, ARENA_MAX_Y - sy});
+        t[27] = static_cast<float>(std::clamp(ed / 100.0, 0.0, 1.0));
+      }
     };
 
     for (int i = 0; i < 3; ++i) {
@@ -304,7 +334,7 @@ struct V7NetCPP {
     }
     const int n_ast = std::min(5, st.n_asteroids);
     for (int a = 0; a < n_ast; ++a) {
-      float* t = out + (6 + a) * IN_DIM;
+      float* t = out + (6 + a) * in_d;
       const double ax = 0.5 * (st.asteroids[a].aabb.xmin + st.asteroids[a].aabb.xmax);
       const double ay = 0.5 * (st.asteroids[a].aabb.ymin + st.asteroids[a].aabb.ymax);
       t[0] = 1.0f;
@@ -318,7 +348,7 @@ struct V7NetCPP {
       t[22] = 1.0f;
     }
     if (has_bh) {
-      float* t = out + 11 * IN_DIM;
+      float* t = out + 11 * in_d;
       const double bx = 0.5 * (st.bh_aabb.xmin + st.bh_aabb.xmax);
       const double by = 0.5 * (st.bh_aabb.ymin + st.bh_aabb.ymax);
       t[0] = 1.0f;
@@ -333,8 +363,8 @@ struct V7NetCPP {
     }
   }
 
-  // Exact CPU port of compute_edge_features(obs) in gpu_pack/thornet.py
-  static inline void compute_edge_features(const float* __restrict__ obs, float* __restrict__ edge_out) {
+  // Exact CPU port of compute_edge_features(obs, v10_physics) in gpu_pack/thornet.py
+  static inline void compute_edge_features(const float* __restrict__ obs, float* __restrict__ edge_out, int in_d = IN_DIM, bool v10_mode = false) {
     static constexpr float HW = 310.0f;
     static constexpr float HH = 235.0f;
     static constexpr float INV_W = 1.0f / 620.0f;
@@ -342,12 +372,13 @@ struct V7NetCPP {
     static constexpr float INV_DIAG = 1.0f / 778.0f;
     static constexpr float GREN_R = 70.0f;
     static constexpr float EMP_R = 110.0f;
+    const int e_dim = v10_mode ? MAX_EDGE_DIM : EDGE_DIM;
 
     float act[S], xpx[S], ypx[S];
     for (int i = 0; i < S; ++i) {
-      act[i] = (obs[i * IN_DIM] > 0.5f) ? 1.0f : 0.0f;
-      xpx[i] = obs[i * IN_DIM + 5] * HW;
-      ypx[i] = obs[i * IN_DIM + 6] * HH;
+      act[i] = (obs[i * in_d] > 0.5f) ? 1.0f : 0.0f;
+      xpx[i] = obs[i * in_d + 5] * HW;
+      ypx[i] = obs[i * in_d + 6] * HH;
     }
 
     bool any_colliding_ast = false;
@@ -358,19 +389,40 @@ struct V7NetCPP {
       aact[a] = (act[tok] > 0.5f);
       if (aact[a]) {
         any_colliding_ast = true;
-        const float hw = obs[tok * IN_DIM + 3] * HW + 6.0f;
-        const float hh = obs[tok * IN_DIM + 4] * HH + 6.0f;
+        const float hw = obs[tok * in_d + 3] * HW + 6.0f;
+        const float hh = obs[tok * in_d + 4] * HH + 6.0f;
         axmin[a] = xpx[tok] - hw; axmax[a] = xpx[tok] + hw;
         aymin[a] = ypx[tok] - hh; aymax[a] = ypx[tok] + hh;
       }
     }
 
+    // Precompute enemy centroid & allied unit vectors for v10 pincer angle channel
+    float ux3[3] = {0, 0, 0}, uy3[3] = {0, 0, 0};
+    int t_mod[6] = {3, 3, 3, 3, 3, 3};
+    if (v10_mode) {
+      float ecx = 0.0f, ecy = 0.0f, eden = 0.0f;
+      for (int k = 3; k < 6; ++k) {
+        if (act[k] > 0.5f) { ecx += xpx[k]; ecy += ypx[k]; eden += 1.0f; }
+      }
+      if (eden < 1.0f) eden = 1.0f;
+      ecx /= eden; ecy /= eden;
+      for (int k = 0; k < 3; ++k) {
+        const float vx = xpx[k] - ecx, vy = ypx[k] - ecy;
+        const float vn = std::sqrt(vx * vx + vy * vy + 1e-8f);
+        ux3[k] = vx / vn; uy3[k] = vy / vn;
+      }
+      for (int k = 0; k < 6; ++k) {
+        const float mhp = obs[k * in_d + 3] * 1200.0f;
+        t_mod[k] = (mhp <= 450.0f) ? 1 : ((mhp <= 650.0f) ? 2 : ((mhp <= 850.0f) ? 3 : ((mhp <= 1050.0f) ? 4 : 5)));
+      }
+    }
+
     for (int i = 0; i < S; ++i) {
       for (int j = 0; j < S; ++j) {
-        float* e = edge_out + (i * S + j) * EDGE_DIM;
+        float* e = edge_out + (i * S + j) * e_dim;
         const float ba = act[i] * act[j];
         if (ba < 0.5f) {
-          std::memset(e, 0, sizeof(float) * EDGE_DIM);
+          std::memset(e, 0, sizeof(float) * e_dim);
           continue;
         }
         const float dx = xpx[j] - xpx[i];
@@ -423,21 +475,67 @@ struct V7NetCPP {
         e[7] = (dist <= EMP_R) ? 1.0f : 0.0f;
         e[8] = rel;
         e[9] = 1.0f;
+
+        if (v10_mode) {
+          float nd = 0.0f;
+          if (i < 6 && j < 6 && rel < -0.5f && obs[i * in_d + 11] < 0.5f) {
+            const float u = std::clamp((dist - 40.0f) / 40.0f, 0.0f, 11.999f);
+            const int k0 = static_cast<int>(u);
+            const float fr = u - static_cast<float>(k0);
+            const int tm = t_mod[j];
+            static constexpr int WIDS[4] = {1, 2, 3, 8};
+            for (int q = 0; q < 4; ++q) {
+              const int wid = WIDS[q];
+              if (obs[i * in_d + 12 + wid] <= 0.5f) continue;
+              if ((wid == 2 || wid == 3) && los > 0.5f) continue;
+              const float val = (1.0f - fr) * EXPO_T[wid][tm][k0] + fr * EXPO_T[wid][tm][k0 + 1];
+              if (val > nd) nd = val;
+            }
+          }
+          e[10] = nd * (1.0f / 300.0f);
+
+          float pinc = 0.0f;
+          if (i < 3 && j < 3 && i != j) {
+            const float cosp = std::clamp(ux3[i] * ux3[j] + uy3[i] * uy3[j], -1.0f, 1.0f);
+            const float ang = std::acos(cosp);
+            const float ang_eff = std::min(ang, 3.14159265358979323846f - ang);
+            pinc = std::clamp(ang_eff / (60.0f * 3.14159265358979323846f / 180.0f), 0.0f, 1.0f);
+          }
+          e[11] = pinc;
+        }
       }
     }
   }
 
   inline void compute_edge_bias(const float* __restrict__ obs, float* __restrict__ bias_out) const {
-    float edges[S * S * EDGE_DIM];
+    float edges[S * S * MAX_EDGE_DIM];
     float hid[S * S * EDGE_HID];
-    compute_edge_features(obs, edges);
+    compute_edge_features(obs, edges, in_dim, v10_mode);
     const int LH = n_layers * n_heads;
     for (int r = 0; r < S * S; r += S) {
-      AlphaStarNetCPP::linear_rows(edges + r * EDGE_DIM, S, EDGE_DIM, w + off_edge_fc1_w, w + off_edge_fc1_b, EDGE_HID, hid + r * EDGE_HID);
+      AlphaStarNetCPP::linear_rows(edges + r * edge_dim, S, edge_dim, w + off_edge_fc1_w, w + off_edge_fc1_b, EDGE_HID, hid + r * EDGE_HID);
     }
     for (int i = 0; i < S * S * EDGE_HID; ++i) hid[i] = fast_gelu(hid[i]);
     for (int r = 0; r < S * S; r += S) {
       AlphaStarNetCPP::linear_rows(hid + r * EDGE_HID, S, EDGE_HID, w + off_edge_fc2_w, w + off_edge_fc2_b, LH, bias_out + r * LH);
+    }
+    if (v10_mode) {
+      // Key-padding mask: -1e4 bias on inactive key tokens (matches PyTorch encode())
+      bool any_act = false;
+      bool key_inact[S];
+      for (int j = 0; j < S; ++j) {
+        key_inact[j] = (obs[j * in_dim] <= 0.5f);
+        if (!key_inact[j]) any_act = true;
+      }
+      if (any_act) {
+        for (int i = 0; i < S; ++i) {
+          for (int j = 0; j < S; ++j) {
+            if (!key_inact[j]) continue;
+            float* bp = bias_out + (i * S + j) * LH;
+            for (int k = 0; k < LH; ++k) bp[k] -= 1e4f;
+          }
+        }
+      }
     }
   }
 
@@ -512,19 +610,19 @@ struct V7NetCPP {
   inline void finish_output_from_tokens(const float* obs, const float* final_toks, Output& out, bool need_policy) const {
     const int D = d_model;
     for (int k = 0; k < 3; ++k) {
-      out.own_alive[k] = obs[k * IN_DIM] > 0.5f;
-      out.enemy_alive[k] = obs[(3 + k) * IN_DIM] > 0.5f;
+      out.own_alive[k] = obs[k * in_dim] > 0.5f;
+      out.enemy_alive[k] = obs[(3 + k) * in_dim] > 0.5f;
     }
 
     float pooled[MAX_D];
     if (v9_rel) {
       int active_cnt = 0;
-      for (int t = 0; t < S; ++t) if (obs[t * IN_DIM] > 0.5f) active_cnt++;
+      for (int t = 0; t < S; ++t) if (obs[t * in_dim] > 0.5f) active_cnt++;
       const float inv_c = 1.0f / static_cast<float>(std::max(1, active_cnt));
       for (int d = 0; d < D; ++d) {
         float acc = 0.0f;
         for (int t = 0; t < S; ++t) {
-          if (obs[t * IN_DIM] > 0.5f) acc += final_toks[t * D + d];
+          if (obs[t * in_dim] > 0.5f) acc += final_toks[t * D + d];
         }
         pooled[d] = acc * inv_c;
       }
@@ -552,11 +650,20 @@ struct V7NetCPP {
       float mx = v_log[0];
       for (int b = 1; b < value_bins; ++b) if (v_log[b] > mx) mx = v_log[b];
       float sum_e = 0.0f, exp_v = 0.0f;
-      const float step = 2.0f / static_cast<float>(value_bins - 1);
-      for (int b = 0; b < value_bins; ++b) {
-        const float e = std::exp(v_log[b] - mx);
-        sum_e += e;
-        exp_v += e * (-1.0f + step * static_cast<float>(b));
+      if (v10_mode) {
+        const float step = 2.0f / static_cast<float>(value_bins);
+        for (int b = 0; b < value_bins; ++b) {
+          const float e = std::exp(v_log[b] - mx);
+          sum_e += e;
+          exp_v += e * (-1.0f + (static_cast<float>(b) + 0.5f) * step);
+        }
+      } else {
+        const float step = 2.0f / static_cast<float>(value_bins - 1);
+        for (int b = 0; b < value_bins; ++b) {
+          const float e = std::exp(v_log[b] - mx);
+          sum_e += e;
+          exp_v += e * (-1.0f + step * static_cast<float>(b));
+        }
       }
       out.value = exp_v / sum_e;
     }
@@ -564,7 +671,14 @@ struct V7NetCPP {
 
     if (need_policy) {
       float ctx[MAX_C];
-      std::memset(ctx, 0, sizeof(float) * coord_dim);
+      if (v10_mode) {
+        float pl[PLAN_BINS];
+        AlphaStarNetCPP::linear_rows(out.pooled, 1, D, w + off_plan_head_w, w + off_plan_head_b, PLAN_BINS, pl);
+        const int pid = AlphaStarNetCPP::argmax(pl, PLAN_BINS);
+        std::memcpy(ctx, w + off_plan_emb + pid * coord_dim, sizeof(float) * coord_dim);
+      } else {
+        std::memset(ctx, 0, sizeof(float) * coord_dim);
+      }
       for (int s = 0; s < 3; ++s) {
         float* lm = out.move_logits + s * MOVE_BINS;
         float* lt = out.tgt_logits + s * TGT_BINS;
@@ -609,7 +723,7 @@ struct V7NetCPP {
       eb_ptr = edge_bias;
     }
 
-    AlphaStarNetCPP::linear_rows(obs, S, IN_DIM, w + off_in_proj_w, w + off_in_proj_b, D, buf);
+    AlphaStarNetCPP::linear_rows(obs, S, in_dim, w + off_in_proj_w, w + off_in_proj_b, D, buf);
     AlphaStarNetCPP::layer_norm(buf, x, S, D, w + off_in_norm_w, w + off_in_norm_b);
     const float* slot_e = w + off_slot_emb;
     for (int i = 0; i < S * D; ++i) {
@@ -653,8 +767,8 @@ struct V7NetCPP {
   }
 
   inline void forward_state(const State& st, int team, Output& out, bool need_policy = true) const {
-    float obs[OBS_FLAT];
-    encode_obs_v7(st, team, obs, v8_geom);
+    float obs[MAX_OBS_FLAT];
+    encode_obs_v7(st, team, obs, v8_geom, v10_mode);
     forward_obs(obs, out, need_policy);
   }
 
@@ -667,10 +781,11 @@ struct V7NetCPP {
     const int HD = head_dim;
     const int FF = ff_dim;
     constexpr int S2 = 2 * S;
+    const int obs_stride = S * in_dim;
 
-    float obs2[S2 * IN_DIM];
-    encode_obs_v7(st, team_a, obs2, v8_geom);
-    encode_obs_v7(st, team_b, obs2 + OBS_FLAT, v8_geom);
+    float obs2[2 * MAX_OBS_FLAT];
+    encode_obs_v7(st, team_a, obs2, v8_geom, v10_mode);
+    encode_obs_v7(st, team_b, obs2 + obs_stride, v8_geom, v10_mode);
 
     float x[S2 * MAX_D];
     float buf[S2 * MAX_D];
@@ -685,12 +800,12 @@ struct V7NetCPP {
     const int LH = n_layers * H;
     if (v9_rel) {
       compute_edge_bias(obs2, edge_bias_a);
-      compute_edge_bias(obs2 + OBS_FLAT, edge_bias_b);
+      compute_edge_bias(obs2 + obs_stride, edge_bias_b);
       eb_a = edge_bias_a;
       eb_b = edge_bias_b;
     }
 
-    AlphaStarNetCPP::linear_rows(obs2, S2, IN_DIM, w + off_in_proj_w, w + off_in_proj_b, D, buf);
+    AlphaStarNetCPP::linear_rows(obs2, S2, in_dim, w + off_in_proj_w, w + off_in_proj_b, D, buf);
     AlphaStarNetCPP::layer_norm(buf, x, S2, D, w + off_in_norm_w, w + off_in_norm_b);
     const float* slot_e = w + off_slot_emb;
     const int SD = S * D;
@@ -734,14 +849,23 @@ struct V7NetCPP {
 
     AlphaStarNetCPP::layer_norm(x, buf, S2, D, w + off_final_norm_w, w + off_final_norm_b);
     finish_output_from_tokens(obs2, buf, out_a, need_policy);
-    finish_output_from_tokens(obs2 + OBS_FLAT, buf + SD, out_b, need_policy);
+    finish_output_from_tokens(obs2 + obs_stride, buf + SD, out_b, need_policy);
   }
 
   void sample_action_ar(const Output& out, double temp, Rng* rng, int acts[3][4]) const {
     const int D = d_model;
     const int C = coord_dim;
     float ctx[MAX_C];
-    std::memset(ctx, 0, sizeof(float) * C);
+    if (v10_mode) {
+      float pl[PLAN_BINS];
+      AlphaStarNetCPP::linear_rows(out.pooled, 1, D, w + off_plan_head_w, w + off_plan_head_b, PLAN_BINS, pl);
+      const int pid = (temp <= 1e-4 || rng == nullptr)
+        ? AlphaStarNetCPP::argmax(pl, PLAN_BINS)
+        : AlphaStarNetCPP::sample_logits(pl, PLAN_BINS, std::max(0.8, temp), *rng);
+      std::memcpy(ctx, w + off_plan_emb + pid * C, sizeof(float) * C);
+    } else {
+      std::memset(ctx, 0, sizeof(float) * C);
+    }
 
     float lm[MOVE_BINS], lt[TGT_BINS], ll[LEAD_BINS], lw[WEP_BINS];
     for (int s = 0; s < 3; ++s) {

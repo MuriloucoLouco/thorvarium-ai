@@ -2264,15 +2264,16 @@ static napi_value napi_v7_forward(napi_env env, napi_callback_info info) {
   const int v_bins = (cfg_len >= 6 && cfg_ptr[5] > 0) ? cfg_ptr[5] : 1;
   const bool v8_g = (cfg_len >= 7 && cfg_ptr[6] >= 1);
   const bool v9_r = (cfg_len >= 7 && cfg_ptr[6] >= 2);
+  const bool v10_m = (cfg_len >= 7 && cfg_ptr[6] >= 3);
   const thor::V7NetCPP net = thor::V7NetCPP::from_weights(
-      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g, v9_r);
+      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g, v9_r, v10_m);
   if (!net.enabled) {
     napi_throw_error(env, nullptr, "Invalid V7NetCPP weights or config");
     return nullptr;
   }
   const thor::State st = thor::unpack_state(st_ptr, st_len);
-  float obs[thor::V7NetCPP::OBS_FLAT];
-  thor::V7NetCPP::encode_obs_v7(st, team, obs, net.v8_geom);
+  float obs[thor::V7NetCPP::MAX_OBS_FLAT];
+  thor::V7NetCPP::encode_obs_v7(st, team, obs, net.v8_geom, net.v10_mode);
   thor::V7NetCPP::Output out{};
   net.forward_obs(obs, out, true);
 
@@ -2286,7 +2287,7 @@ static napi_value napi_v7_forward(napi_env env, napi_callback_info info) {
     std::memcpy(dst, src, n * sizeof(float));
     return ta;
   };
-  napi_set_named_property(env, obj, "obs", mk_f32(obs, thor::V7NetCPP::OBS_FLAT));
+  napi_set_named_property(env, obj, "obs", mk_f32(obs, thor::V7NetCPP::S * net.in_dim));
   napi_set_named_property(env, obj, "move_logits", mk_f32(out.move_logits, 3 * thor::V7NetCPP::MOVE_BINS));
   napi_set_named_property(env, obj, "tgt_logits", mk_f32(out.tgt_logits, 3 * thor::V7NetCPP::TGT_BINS));
   napi_set_named_property(env, obj, "lead_logits", mk_f32(out.lead_logits, 3 * thor::V7NetCPP::LEAD_BINS));
@@ -2337,8 +2338,9 @@ static napi_value napi_v7_sample_k(napi_env env, napi_callback_info info) {
   const int v_bins = (cfg_len >= 6 && cfg_ptr[5] > 0) ? cfg_ptr[5] : 1;
   const bool v8_g = (cfg_len >= 7 && cfg_ptr[6] >= 1);
   const bool v9_r = (cfg_len >= 7 && cfg_ptr[6] >= 2);
+  const bool v10_m = (cfg_len >= 7 && cfg_ptr[6] >= 3);
   const thor::V7NetCPP net = thor::V7NetCPP::from_weights(
-      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g, v9_r);
+      w_ptr, w_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g, v9_r, v10_m);
   if (!net.enabled) {
     napi_throw_error(env, nullptr, "Invalid V7NetCPP weights or config");
     return nullptr;
@@ -2437,8 +2439,9 @@ static napi_value napi_run_super_hybrid_v7(napi_env env, napi_callback_info info
   const int v_bins = (cfg_len >= 6 && cfg_ptr[5] > 0) ? cfg_ptr[5] : 1;
   const bool v8_g = (cfg_len >= 7 && cfg_ptr[6] >= 1);
   const bool v9_r = (cfg_len >= 7 && cfg_ptr[6] >= 2);
+  const bool v10_m = (cfg_len >= 7 && cfg_ptr[6] >= 3);
   const thor::V7NetCPP v7_net = thor::V7NetCPP::from_weights(
-      v7_ptr, v7_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g, v9_r);
+      v7_ptr, v7_len, cfg_ptr[0], cfg_ptr[1], cfg_ptr[2], cfg_ptr[3], cfg_ptr[4], v_bins, v8_g, v9_r, v10_m);
   if (!v7_net.enabled) {
     napi_throw_error(env, nullptr, "Invalid V7NetCPP weights or config in runSuperHybridV7");
     return nullptr;
@@ -2512,7 +2515,17 @@ static napi_value napi_run_super_hybrid_v7(napi_env env, napi_callback_info info
   return out_obj;
 }
 
+static napi_value napi_lab(napi_env env, napi_callback_info info) {
+  size_t argc = 1; napi_value a[1]; napi_get_cb_info(env, info, &argc, a, nullptr, nullptr);
+  double* p=nullptr; size_t l=0;
+  if (argc>=1 && get_f64_ptr(env,a[0],&p,&l)) for (size_t i=0;i<l && i<16;++i) thor::g_lab.v[i]=p[i];
+  const thor::LabStats& s=thor::g_ls;
+  double d[14]={s.waves,s.do_adds,s.s1_ms,s.opp0,s.cells,s.c2a_nn,s.h2_done,s.h2_plan,s.total_ms,s.s1_evals,s.term_cells,s.s2a_ms,0,0};
+  napi_value ab,ta; void* q; napi_create_arraybuffer(env,sizeof(d),&q,&ab); std::memcpy(q,d,sizeof(d));
+  napi_create_typedarray(env,napi_float64_array,14,ab,0,&ta); return ta;
+}
 static napi_value Init(napi_env env, napi_value exports) {
+  { napi_value f; napi_create_function(env,"lab",NAPI_AUTO_LENGTH,napi_lab,nullptr,&f); napi_set_named_property(env,exports,"lab",f); }
   napi_property_descriptor props[] = {
     {"simulateTurn", nullptr, napi_simulate_turn, nullptr, nullptr, nullptr, napi_default, nullptr},
     {"runDoubleOracle", nullptr, napi_run_double_oracle, nullptr, nullptr, nullptr, napi_default, nullptr},

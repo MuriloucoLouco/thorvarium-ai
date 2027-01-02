@@ -108,11 +108,15 @@ Three algorithmic refinements in `super_hybrid.hpp` are controlled by a bitmask 
 - **`SH_FLAG_COORD_POLISH` (bit 3, value `8`):** After Stage 1 pruning, runs coordinate-ascent polishing on the top candidate plans—perturbing one ship's `(dest_x, dest_y, aim_x, aim_y)` at a time while holding teammates fixed—to tighten lead-aiming and dodging against the opponent's Nash mixture.
 - **`SH_FLAG_NASH_COUNTER` (bit 4, value `16`):** Before finalizing Stage 2, explicitly computes a targeted counter-plan maximizing expected payoff directly against the Stage 1 opponent Nash distribution $y^{(1)}$ and injects it into the Stage 2 row pool, eliminating blind spots where the opponent's mixed strategy puts mass on a single exploitable line.
 
-### 3.5 Deep-Budget Scaling Behavior (`500 ms` → `2s` → `5s`)
-In the 174-game deep-search scaling benchmark (`results/bench_v9_time_scaling.md`), because `pop_size = 28` and `top_k = 10` are currently fixed constants regardless of time budget, increasing `time_budget_ms` from `500 ms` to `5000 ms` primarily extends Stage 1 (`NNUE` + evolutionary Double Oracle) rather than widening Stage 2's $10 \times 10$ neural subgame. As a result, search scaling depends strongly on Stage 2 value calibration:
-- **`ThorNet-v8` (`HL-Gauss 51 bins`, `MSE = 0.0208`):** Scales monotonically (`2954 → 2974 → 3046 Elo`, `+92 Elo`, `#1 overall`).
-- **`ThorNet-v7` (scalar `tanh`):** Suffers value over-optimization (`2995 → 2970 → 2907 Elo`, `-88 Elo`) as prolonged Stage 1 mutation exploits uncalibrated `tanh` saturation.
-- **`ThorNet-v9` (`medium`, `C0 MSE = 0.1336`):** Remains roughly flat (`2961 → 2928 → 2919 Elo`), pointing to budget-adaptive `top_k` scaling and tighter `C0` calibration as the main levers for deep-budget play.
+### 3.5 Audited Search Fixes (v10 Production Defaults)
+Instrumentation of `super_hybrid.hpp` revealed three latent bugs that had caused `v7`, `v8`, and `v9` to tie within ±30 Elo despite different neural networks:
+
+1. **Dead Double Oracle expansion:** `opp_pool` started at ~18.7 seeds while `max_opp_pool` was `9` (100 ms) to `18` (5s), so `opp_pool.size() < max_opp_pool` was never true (`0` counter-responses added). **Fix:** trim initial `opp_pool` to `9` and allow Double Oracle expansion up to `14`.
+2. **10× underestimated neural forward cost (`est_fwd_ms`):** `0.082 * net_cost_scale` estimated `0.031 ms` for `v7` (real cost: `~0.31 ms`), starving Stage 2 and preventing H=2 from running (`0–4%` cell coverage). **Fix:** calibrated `0.78 * net_cost_scale` (matching real `0.30 ms` for `fast` and `0.98 ms` for `medium`).
+3. **Oversized terminal victory scale (`10000` vs `±1800`):** Made a 20% win chance outweigh a completely dominant board. **Fix:** terminal victory = `2000.0` in both `features.hpp` and `super_hybrid.hpp`.
+4. **108-feature Stage-1 evaluator (`models/nnue_v10.json`):** Adds exact physics-table Nash exposure (`engine/native/core/expo_table.hpp`), side (`team 1/2`), Ship-3 (`mortas2`) status, absolute HP/speed, and border proximity. Cuts validation error from `0.675` (`nnue_v7`) to `0.545` (`78.7%` vs `70.8%` accuracy).
+
+Combined, these CPU fixes deliver **+80 to +93 Elo at 100 ms** and **+124 Elo at 500 ms** over pre-patch `v7`/`v8`/`v9` (`240` mirrored games per matchup, 95% CI strictly positive).
 
 ---
 

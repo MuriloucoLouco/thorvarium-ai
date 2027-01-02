@@ -2,7 +2,7 @@
 
 A simulation, agent framework, tournament arena, and AI research workspace for **Thorvarium 2** — a deterministic, two-player, zero-sum, simultaneous-move 3v3 tactical space combat game.
 
-Each turn, both players simultaneously submit movement, aim, and weapon orders for their 3 ships on a $700 \times 550$ arena. A deterministic physics engine resolves the turn across 24 sub-frames across three map types (open space, asteroid field, and black hole). See [docs/game.md](docs/game.md) for the complete rules.
+Each turn, both players simultaneously submit movement, aim, and weapon orders for their 3 ships on a $620 \times 470$ arena. A deterministic physics engine resolves the turn across 49 movement frames across three map types (open space, asteroid field, and black hole). See [docs/game.md](docs/game.md) for the complete rules.
 
 ## Platform Architecture
 

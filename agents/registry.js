@@ -30,6 +30,7 @@ const {
   DEFAULT_V7_BC_JSON_PATH,
   DEFAULT_V8_JSON_PATH,
   DEFAULT_V9_JSON_PATH,
+  DEFAULT_V10_JSON_PATH,
   create_v7_pure_agent,
   create_v7_h2_agent,
 } = require('./rl/thornet_agent.js');
@@ -40,6 +41,7 @@ const { DEFAULT_WEIGHTS } = require('./search/tactical_eval.js');
 const HARDCORE_AI_PATH = path.join(__dirname, 'baselines', 'hardcore_ai.js');
 
 const DEFAULT_EVOLVED_MODEL_PATH = path.join(__dirname, '..', 'models', 'evolved_weights.json');
+const DEFAULT_NNUE_V10_MODEL_PATH = path.join(__dirname, '..', 'models', 'nnue_v10.json');
 
 function load_evolved_weights(file_path = DEFAULT_EVOLVED_MODEL_PATH) {
   if (!fs.existsSync(file_path)) {
@@ -366,11 +368,13 @@ function create_agent(id, options = {}) {
       const weights = options.weights || load_evolved_weights(options.weights_path);
       const evolved_loadouts =
         options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
-      const default_nn = fs.existsSync(DEFAULT_NNUE_V7_MODEL_PATH)
-        ? DEFAULT_NNUE_V7_MODEL_PATH
-        : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
-          ? DEFAULT_NNUE_V6_MODEL_PATH
-          : DEFAULT_NNUE_V3_MODEL_PATH;
+      const default_nn = fs.existsSync(DEFAULT_NNUE_V10_MODEL_PATH)
+        ? DEFAULT_NNUE_V10_MODEL_PATH
+        : fs.existsSync(DEFAULT_NNUE_V7_MODEL_PATH)
+          ? DEFAULT_NNUE_V7_MODEL_PATH
+          : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
+            ? DEFAULT_NNUE_V6_MODEL_PATH
+            : DEFAULT_NNUE_V3_MODEL_PATH;
       return create_sm_mcts_agent({
         name: 'sm-mcts-v6',
         model_path: options.model_path || DEFAULT_ALPHASTAR_JSON_PATH,
@@ -388,11 +392,13 @@ function create_agent(id, options = {}) {
       const weights = options.weights || load_evolved_weights(options.weights_path);
       const evolved_loadouts =
         options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
-      const default_nn = fs.existsSync(DEFAULT_NNUE_V7_MODEL_PATH)
-        ? DEFAULT_NNUE_V7_MODEL_PATH
-        : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
-          ? DEFAULT_NNUE_V6_MODEL_PATH
-          : DEFAULT_NNUE_V3_MODEL_PATH;
+      const default_nn = fs.existsSync(DEFAULT_NNUE_V10_MODEL_PATH)
+        ? DEFAULT_NNUE_V10_MODEL_PATH
+        : fs.existsSync(DEFAULT_NNUE_V7_MODEL_PATH)
+          ? DEFAULT_NNUE_V7_MODEL_PATH
+          : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
+            ? DEFAULT_NNUE_V6_MODEL_PATH
+            : DEFAULT_NNUE_V3_MODEL_PATH;
       const v3_path = path.join(__dirname, '..', 'models', 'legacy', 'alphastar_v3.json');
       const has_v3 = fs.existsSync(v3_path);
       return create_super_hybrid_agent({
@@ -439,11 +445,13 @@ function create_agent(id, options = {}) {
       const weights = options.weights || load_evolved_weights(options.weights_path);
       const evolved_loadouts =
         options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
-      const default_nn = fs.existsSync(DEFAULT_NNUE_V7_MODEL_PATH)
-        ? DEFAULT_NNUE_V7_MODEL_PATH
-        : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
-          ? DEFAULT_NNUE_V6_MODEL_PATH
-          : DEFAULT_NNUE_V3_MODEL_PATH;
+      const default_nn = fs.existsSync(DEFAULT_NNUE_V10_MODEL_PATH)
+        ? DEFAULT_NNUE_V10_MODEL_PATH
+        : fs.existsSync(DEFAULT_NNUE_V7_MODEL_PATH)
+          ? DEFAULT_NNUE_V7_MODEL_PATH
+          : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
+            ? DEFAULT_NNUE_V6_MODEL_PATH
+            : DEFAULT_NNUE_V3_MODEL_PATH;
       return create_v6_super_hybrid_agent({
         name: 'alphazero-v6-super',
         model_path: options.model_path || null,
@@ -457,11 +465,13 @@ function create_agent(id, options = {}) {
       const weights = options.weights || load_evolved_weights(options.weights_path);
       const evolved_loadouts =
         options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
-      const default_nn = fs.existsSync(DEFAULT_NNUE_V7_MODEL_PATH)
-        ? DEFAULT_NNUE_V7_MODEL_PATH
-        : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
-          ? DEFAULT_NNUE_V6_MODEL_PATH
-          : DEFAULT_NNUE_V3_MODEL_PATH;
+      const default_nn = fs.existsSync(DEFAULT_NNUE_V10_MODEL_PATH)
+        ? DEFAULT_NNUE_V10_MODEL_PATH
+        : fs.existsSync(DEFAULT_NNUE_V7_MODEL_PATH)
+          ? DEFAULT_NNUE_V7_MODEL_PATH
+          : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
+            ? DEFAULT_NNUE_V6_MODEL_PATH
+            : DEFAULT_NNUE_V3_MODEL_PATH;
       return create_v6_dual_brain_agent({
         name: 'alphazero-v6-dual',
         root_model_path: options.root_model_path || options.model_path || null,
@@ -496,11 +506,13 @@ function create_agent(id, options = {}) {
       const weights = options.weights || load_evolved_weights(options.weights_path);
       const evolved_loadouts =
         options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
-      const default_nn = fs.existsSync(DEFAULT_NNUE_V7_MODEL_PATH)
-        ? DEFAULT_NNUE_V7_MODEL_PATH
-        : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
-          ? DEFAULT_NNUE_V6_MODEL_PATH
-          : DEFAULT_NNUE_V3_MODEL_PATH;
+      const default_nn = fs.existsSync(DEFAULT_NNUE_V10_MODEL_PATH)
+        ? DEFAULT_NNUE_V10_MODEL_PATH
+        : fs.existsSync(DEFAULT_NNUE_V7_MODEL_PATH)
+          ? DEFAULT_NNUE_V7_MODEL_PATH
+          : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
+            ? DEFAULT_NNUE_V6_MODEL_PATH
+            : DEFAULT_NNUE_V3_MODEL_PATH;
       let nnue_payload = options.nnue_payload || null;
       if (!nnue_payload && fs.existsSync(options.nnue_model_path || default_nn)) {
         nnue_payload = JSON.parse(fs.readFileSync(options.nnue_model_path || default_nn, 'utf8'));
@@ -528,11 +540,13 @@ function create_agent(id, options = {}) {
       const weights = options.weights || load_evolved_weights(options.weights_path);
       const evolved_loadouts =
         options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
-      const default_nn = fs.existsSync(DEFAULT_NNUE_V7_MODEL_PATH)
-        ? DEFAULT_NNUE_V7_MODEL_PATH
-        : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
-          ? DEFAULT_NNUE_V6_MODEL_PATH
-          : DEFAULT_NNUE_V3_MODEL_PATH;
+      const default_nn = fs.existsSync(DEFAULT_NNUE_V10_MODEL_PATH)
+        ? DEFAULT_NNUE_V10_MODEL_PATH
+        : fs.existsSync(DEFAULT_NNUE_V7_MODEL_PATH)
+          ? DEFAULT_NNUE_V7_MODEL_PATH
+          : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
+            ? DEFAULT_NNUE_V6_MODEL_PATH
+            : DEFAULT_NNUE_V3_MODEL_PATH;
       let nnue_payload = options.nnue_payload || null;
       if (!nnue_payload && fs.existsSync(options.nnue_model_path || default_nn)) {
         nnue_payload = JSON.parse(fs.readFileSync(options.nnue_model_path || default_nn, 'utf8'));
@@ -560,11 +574,13 @@ function create_agent(id, options = {}) {
       const weights = options.weights || load_evolved_weights(options.weights_path);
       const evolved_loadouts =
         options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
-      const default_nn = fs.existsSync(DEFAULT_NNUE_V7_MODEL_PATH)
-        ? DEFAULT_NNUE_V7_MODEL_PATH
-        : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
-          ? DEFAULT_NNUE_V6_MODEL_PATH
-          : DEFAULT_NNUE_V3_MODEL_PATH;
+      const default_nn = fs.existsSync(DEFAULT_NNUE_V10_MODEL_PATH)
+        ? DEFAULT_NNUE_V10_MODEL_PATH
+        : fs.existsSync(DEFAULT_NNUE_V7_MODEL_PATH)
+          ? DEFAULT_NNUE_V7_MODEL_PATH
+          : fs.existsSync(DEFAULT_NNUE_V6_MODEL_PATH)
+            ? DEFAULT_NNUE_V6_MODEL_PATH
+            : DEFAULT_NNUE_V3_MODEL_PATH;
       let nnue_payload = options.nnue_payload || null;
       if (!nnue_payload && fs.existsSync(options.nnue_model_path || default_nn)) {
         nnue_payload = JSON.parse(fs.readFileSync(options.nnue_model_path || default_nn, 'utf8'));
@@ -575,6 +591,50 @@ function create_agent(id, options = {}) {
         nnue_payload,
         weights,
         evolved_loadouts,
+        ...options,
+      });
+    }
+    case 'thornet-v10-pure': {
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      return create_v7_pure_agent({
+        name: 'thornet-v10-pure',
+        model_path: options.model_path || process.env.THORVARIUM_V10_MODEL || DEFAULT_V10_JSON_PATH,
+        evolved_loadouts,
+        ...options,
+      });
+    }
+    case 'thornet-v10-h2': {
+      const weights = options.weights || load_evolved_weights(options.weights_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      const default_nn = fs.existsSync(DEFAULT_NNUE_V10_MODEL_PATH)
+        ? DEFAULT_NNUE_V10_MODEL_PATH
+        : DEFAULT_NNUE_V7_MODEL_PATH;
+      let nnue_payload = options.nnue_payload || null;
+      if (!nnue_payload && fs.existsSync(options.nnue_model_path || default_nn)) {
+        nnue_payload = JSON.parse(fs.readFileSync(options.nnue_model_path || default_nn, 'utf8'));
+      }
+      return create_v7_h2_agent({
+        name: 'thornet-v10-h2',
+        model_path: options.model_path || process.env.THORVARIUM_V10_MODEL || DEFAULT_V10_JSON_PATH,
+        nnue_payload,
+        weights,
+        evolved_loadouts,
+        ...options,
+      });
+    }
+    case 'nnue-v10-native': {
+      const weights = options.weights || load_evolved_weights(options.weights_path);
+      const evolved_loadouts =
+        options.evolved_loadouts !== undefined ? options.evolved_loadouts : load_evolved_loadouts();
+      return create_rhea_double_oracle_agent({
+        name: 'nnue-v10-native',
+        paradigm: 'native-cpp-nnue-v10-108feat-double-oracle',
+        weights,
+        evolved_loadouts,
+        nnue_model_path: options.model_path || DEFAULT_NNUE_V10_MODEL_PATH,
+        nn_blend: options.nn_blend ?? 0.70,
         ...options,
       });
     }
@@ -633,6 +693,12 @@ function list_available_agents() {
   }
   if (fs.existsSync(process.env.THORVARIUM_V9_MODEL || DEFAULT_V9_JSON_PATH)) {
     base.push('thornet-v9-pure', 'thornet-v9-h2');
+  }
+  if (fs.existsSync(process.env.THORVARIUM_V10_MODEL || DEFAULT_V10_JSON_PATH)) {
+    base.push('thornet-v10-pure', 'thornet-v10-h2');
+  }
+  if (fs.existsSync(DEFAULT_NNUE_V10_MODEL_PATH)) {
+    base.push('nnue-v10-native');
   }
   if (fs.existsSync(DEFAULT_V7_BC_JSON_PATH)) {
     base.push('thornet-v7-bc-pure');

@@ -1467,10 +1467,15 @@ __constant__ float c_SIN16[16] = {
 __constant__ float c_LEAD9_X[9] = { 0.0f, 85.0f, 60.104f,  0.0f, -60.104f, -85.0f, -60.104f,   0.0f,  60.104f };
 __constant__ float c_LEAD9_Y[9] = { 0.0f,  0.0f, 60.104f, 85.0f,  60.104f,   0.0f, -60.104f, -85.0f, -60.104f };
 
-template <bool V8_GEOM = false>
+template <bool V8_GEOM = false, bool V10_FEAT = false>
 __device__ void write_obs_v7_12x24_dev(const State& st, int team, float* out) {
-  for (int i = 0; i < V7_OBS_FLAT; ++i) out[i] = 0.0f;
+  constexpr int OBS_D = V10_FEAT ? 28 : V7_OBS_DIM;
+  constexpr int OBS_F = 12 * OBS_D;
+  for (int i = 0; i < OBS_F; ++i) out[i] = 0.0f;
   const float flip = (team == 2) ? -1.0f : 1.0f;
+  const float side_val = (team == 1) ? 1.0f : -1.0f;
+  const float ship3_alive_val = st.ships[3].alive ? 1.0f : 0.0f;
+  constexpr int AST_START = V10_FEAT ? 1 : 0;
   const float cx = ARENA_MIN_X + ARENA_WIDTH * 0.5f;
   const float cy = ARENA_MIN_Y + ARENA_HEIGHT * 0.5f;
   const float inv_hw = 1.0f / (ARENA_WIDTH * 0.5f);
@@ -1495,10 +1500,14 @@ __device__ void write_obs_v7_12x24_dev(const State& st, int team, float* out) {
   sort3(opp_idx);
 
   auto write_ship_tok = [&](int tok_i, const Ship& s, bool is_enemy, const int opp_list[3]) {
-    float* t = out + tok_i * V7_OBS_DIM;
+    float* t = out + tok_i * OBS_D;
     t[21] = rnd_n;
     t[22] = is_c1;
     t[23] = is_c2;
+    if constexpr (V10_FEAT) {
+      t[24] = side_val;
+      t[26] = ship3_alive_val;
+    }
     if (!s.alive) return;
     const float sx = (is_enemy && s.cloaked) ? s.prev_x : s.x;
     const float sy = (is_enemy && s.cloaked) ? s.prev_y : s.y;
@@ -1527,8 +1536,8 @@ __device__ void write_obs_v7_12x24_dev(const State& st, int team, float* out) {
         const float ty = sy + sa * dist;
         bool ok = (tx >= ARENA_MIN_X + 15.0f && tx <= ARENA_MAX_X - 15.0f &&
                    ty >= ARENA_MIN_Y + 15.0f && ty <= ARENA_MAX_Y - 15.0f);
-        if (ok && st.n_asteroids > 0) {
-          for (int a = 0; a < st.n_asteroids; ++a) {
+        if (ok && st.n_asteroids > AST_START) {
+          for (int a = AST_START; a < st.n_asteroids; ++a) {
             if (segment_hits_aabb_pad_dev(sx, sy, tx, ty, st.ast_aabb[a], 18.0f)) { ok = false; break; }
           }
         }
@@ -1540,7 +1549,7 @@ __device__ void write_obs_v7_12x24_dev(const State& st, int team, float* out) {
     }
     t[9] = free_rays * (1.0f / 24.0f);
 
-    if (st.n_asteroids > 0) {
+    if (st.n_asteroids > AST_START) {
       int blk = 0, cnt = 0;
       for (int j = 0; j < 3; ++j) {
         const Ship& o = st.ships[opp_list[j]];
@@ -1548,7 +1557,7 @@ __device__ void write_obs_v7_12x24_dev(const State& st, int team, float* out) {
         cnt++;
         const float ox = (!is_enemy && o.cloaked) ? o.prev_x : o.x;
         const float oy = (!is_enemy && o.cloaked) ? o.prev_y : o.y;
-        for (int a = 0; a < st.n_asteroids; ++a) {
+        for (int a = AST_START; a < st.n_asteroids; ++a) {
           if (segment_hits_aabb_pad_dev(sx, sy, ox, oy, st.ast_aabb[a], 6.0f)) { blk++; break; }
         }
       }
@@ -1560,6 +1569,11 @@ __device__ void write_obs_v7_12x24_dev(const State& st, int team, float* out) {
     for (int w = 1; w <= 8; ++w) {
       if (s.arma1 == w || s.arma2 == w) t[12 + w] = 1.0f; // indices 13..20
     }
+    if constexpr (V10_FEAT) {
+      t[25] = (s.id == 3) ? 1.0f : 0.0f;
+      const float ed = fminf(fminf(sx - ARENA_MIN_X, ARENA_MAX_X - sx), fminf(sy - ARENA_MIN_Y, ARENA_MAX_Y - sy));
+      t[27] = clampf(ed * 0.01f, 0.0f, 1.0f);
+    }
   };
 
   for (int i = 0; i < 3; ++i) {
@@ -1568,7 +1582,7 @@ __device__ void write_obs_v7_12x24_dev(const State& st, int team, float* out) {
   }
   const int n_ast = (st.n_asteroids < 5) ? st.n_asteroids : 5;
   for (int a = 0; a < n_ast; ++a) {
-    float* t = out + (6 + a) * V7_OBS_DIM;
+    float* t = out + (6 + a) * OBS_D;
     const float ax = 0.5f * (st.ast_aabb[a].xmin + st.ast_aabb[a].xmax);
     const float ay = 0.5f * (st.ast_aabb[a].ymin + st.ast_aabb[a].ymax);
     t[0] = 1.0f;
@@ -1582,7 +1596,7 @@ __device__ void write_obs_v7_12x24_dev(const State& st, int team, float* out) {
     t[22] = 1.0f;
   }
   if (st.has_bh) {
-    float* t = out + 11 * V7_OBS_DIM;
+    float* t = out + 11 * OBS_D;
     const float bx = 0.5f * (st.bh_aabb.xmin + st.bh_aabb.xmax);
     const float by = 0.5f * (st.bh_aabb.ymin + st.bh_aabb.ymax);
     t[0] = 1.0f;
@@ -1657,18 +1671,19 @@ __device__ void decode_v7_actions_dev(const State& st, int team, const int32_t* 
   }
 }
 
-template <bool V8_GEOM = false>
+template <bool V8_GEOM = false, bool V10_FEAT = false>
 __global__ void k_vec_get_obs_v7(const EnvSlot* envs, int N, float* obs_own_out, float* obs_opp_out) {
+  constexpr int OBS_F = V10_FEAT ? (12 * 28) : V7_OBS_FLAT;
   int i = blockIdx.x * blockDim.x + threadIdx.x;
   if (i >= N) return;
   const EnvSlot& slot = envs[i];
   const int tm = slot.team;
   const int opp_tm = (tm == 1) ? 2 : 1;
-  write_obs_v7_12x24_dev<V8_GEOM>(slot.st, tm, obs_own_out + i * V7_OBS_FLAT);
-  write_obs_v7_12x24_dev<V8_GEOM>(slot.st, opp_tm, obs_opp_out + i * V7_OBS_FLAT);
+  write_obs_v7_12x24_dev<V8_GEOM, V10_FEAT>(slot.st, tm, obs_own_out + i * OBS_F);
+  write_obs_v7_12x24_dev<V8_GEOM, V10_FEAT>(slot.st, opp_tm, obs_opp_out + i * OBS_F);
 }
 
-template <bool V8_GEOM = false>
+template <bool V8_GEOM = false, bool V10_FEAT = false>
 __global__ void k_vec_step_v7_selfplay(
     EnvSlot* envs, int N, const int32_t* own_act_in, const int32_t* opp_act_in,
     float shaping_weight, uint32_t next_seed_base,
@@ -1715,14 +1730,15 @@ __global__ void k_vec_step_v7_selfplay(
   envs[i] = slot;
   const int new_tm = slot.team;
   const int new_opp = (new_tm == 1) ? 2 : 1;
-  write_obs_v7_12x24_dev<V8_GEOM>(slot.st, new_tm, obs_own_out + i * V7_OBS_FLAT);
-  write_obs_v7_12x24_dev<V8_GEOM>(slot.st, new_opp, obs_opp_out + i * V7_OBS_FLAT);
+  constexpr int OBS_F = V10_FEAT ? (12 * 28) : V7_OBS_FLAT;
+  write_obs_v7_12x24_dev<V8_GEOM, V10_FEAT>(slot.st, new_tm, obs_own_out + i * OBS_F);
+  write_obs_v7_12x24_dev<V8_GEOM, V10_FEAT>(slot.st, new_opp, obs_opp_out + i * OBS_F);
   rew_out[i] = reward;
   done_out[i] = done ? 1 : 0;
   win_out[i] = win;
 }
 
-template <bool V8_GEOM = false>
+template <bool V8_GEOM = false, bool V10_FEAT = false>
 __global__ void k_vec_eval_pairs_v7(
     const EnvSlot* envs, int N, int K, int M,
     const int32_t* own_act_k, const int32_t* opp_act_m, float shaping_weight,
@@ -1770,13 +1786,14 @@ __global__ void k_vec_eval_pairs_v7(
     else if ((tm == 1 && tmp.st.outcome == 2) || (tm == 2 && tmp.st.outcome == 1)) reward -= 1.0f;
     else if (tmp.st.outcome == 0) reward += clampf((hp_own_1 - hp_opp_1) * (1.0f / 2400.0f), -0.45f, 0.45f);
   }
-  write_obs_v7_12x24_dev<V8_GEOM>(tmp.st, tm, obs_own_out + flat * V7_OBS_FLAT);
-  write_obs_v7_12x24_dev<V8_GEOM>(tmp.st, opp_tm, obs_opp_out + flat * V7_OBS_FLAT);
+  constexpr int OBS_F = V10_FEAT ? (12 * 28) : V7_OBS_FLAT;
+  write_obs_v7_12x24_dev<V8_GEOM, V10_FEAT>(tmp.st, tm, obs_own_out + flat * OBS_F);
+  write_obs_v7_12x24_dev<V8_GEOM, V10_FEAT>(tmp.st, opp_tm, obs_opp_out + flat * OBS_F);
   rew_out[flat] = reward;
   done_out[flat] = done ? 1 : 0;
 }
 
-template <bool V8_GEOM = false>
+template <bool V8_GEOM = false, bool V10_FEAT = false>
 __global__ void k_vec_eval_pairs_v7_h2(
     const EnvSlot* envs, int N, int P,
     const int32_t* own_t1, const int32_t* opp_t1,
@@ -1818,8 +1835,9 @@ __global__ void k_vec_eval_pairs_v7_h2(
       }
     }
   }
-  write_obs_v7_12x24_dev<V8_GEOM>(tmp.st, tm, obs_own2_out + flat * V7_OBS_FLAT);
-  write_obs_v7_12x24_dev<V8_GEOM>(tmp.st, opp_tm, obs_opp2_out + flat * V7_OBS_FLAT);
+  constexpr int OBS_F = V10_FEAT ? (12 * 28) : V7_OBS_FLAT;
+  write_obs_v7_12x24_dev<V8_GEOM, V10_FEAT>(tmp.st, tm, obs_own2_out + flat * OBS_F);
+  write_obs_v7_12x24_dev<V8_GEOM, V10_FEAT>(tmp.st, opp_tm, obs_opp2_out + flat * OBS_F);
   rew2_out[flat] = r2;
   done2_out[flat] = done ? 1 : 0;
 }
@@ -2015,36 +2033,38 @@ static std::vector<torch::Tensor> cuda_vec_step_continuous(
   return {feat_own, feat_opp, rew, done, win};
 }
 
-template <bool V8_GEOM>
+template <bool V8_GEOM, bool V10_FEAT = false>
 static std::vector<torch::Tensor> cuda_vec_get_obs_v7_impl(int64_t handle) {
+  constexpr int OBS_D = V10_FEAT ? 28 : thorcuda::V7_OBS_DIM;
   auto* pool = reinterpret_cast<thorcuda::CudaVecPool*>(handle);
   auto fopts = torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
-  auto o_own = torch::empty({pool->num_envs, 12, thorcuda::V7_OBS_DIM}, fopts);
-  auto o_opp = torch::empty({pool->num_envs, 12, thorcuda::V7_OBS_DIM}, fopts);
+  auto o_own = torch::empty({pool->num_envs, 12, OBS_D}, fopts);
+  auto o_opp = torch::empty({pool->num_envs, 12, OBS_D}, fopts);
   const int threads = 128;
   const int blocks = (pool->num_envs + threads - 1) / threads;
-  thorcuda::k_vec_get_obs_v7<V8_GEOM><<<blocks, threads>>>(
+  thorcuda::k_vec_get_obs_v7<V8_GEOM, V10_FEAT><<<blocks, threads>>>(
       pool->d_envs, pool->num_envs, o_own.data_ptr<float>(), o_opp.data_ptr<float>());
   return {o_own, o_opp};
 }
 
-template <bool V8_GEOM>
+template <bool V8_GEOM, bool V10_FEAT = false>
 static std::vector<torch::Tensor> cuda_vec_step_v7_selfplay_impl(
     int64_t handle, torch::Tensor own_act, torch::Tensor opp_act,
     double shaping_weight, int64_t next_seed_base) {
+  constexpr int OBS_D = V10_FEAT ? 28 : thorcuda::V7_OBS_DIM;
   auto* pool = reinterpret_cast<thorcuda::CudaVecPool*>(handle);
   auto own = own_act.to(torch::kCUDA, torch::kInt32).contiguous();
   auto opp = opp_act.to(torch::kCUDA, torch::kInt32).contiguous();
   auto fopts = torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
   auto iopts = torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA);
-  auto o_own = torch::empty({pool->num_envs, 12, thorcuda::V7_OBS_DIM}, fopts);
-  auto o_opp = torch::empty({pool->num_envs, 12, thorcuda::V7_OBS_DIM}, fopts);
+  auto o_own = torch::empty({pool->num_envs, 12, OBS_D}, fopts);
+  auto o_opp = torch::empty({pool->num_envs, 12, OBS_D}, fopts);
   auto rew   = torch::empty({pool->num_envs}, fopts);
   auto done  = torch::empty({pool->num_envs}, iopts);
   auto win   = torch::empty({pool->num_envs}, iopts);
   const int threads = 128;
   const int blocks = (pool->num_envs + threads - 1) / threads;
-  thorcuda::k_vec_step_v7_selfplay<V8_GEOM><<<blocks, threads>>>(
+  thorcuda::k_vec_step_v7_selfplay<V8_GEOM, V10_FEAT><<<blocks, threads>>>(
       pool->d_envs, pool->num_envs, own.data_ptr<int32_t>(), opp.data_ptr<int32_t>(),
       (float)shaping_weight, (uint32_t)next_seed_base,
       o_own.data_ptr<float>(), o_opp.data_ptr<float>(),
@@ -2052,9 +2072,10 @@ static std::vector<torch::Tensor> cuda_vec_step_v7_selfplay_impl(
   return {o_own, o_opp, rew, done, win};
 }
 
-template <bool V8_GEOM>
+template <bool V8_GEOM, bool V10_FEAT = false>
 static std::vector<torch::Tensor> cuda_vec_eval_pairs_v7_impl(
     int64_t handle, torch::Tensor own_act_k, torch::Tensor opp_act_m, double shaping_weight) {
+  constexpr int OBS_D = V10_FEAT ? 28 : thorcuda::V7_OBS_DIM;
   auto* pool = reinterpret_cast<thorcuda::CudaVecPool*>(handle);
   const int N = pool->num_envs;
   const int K = (int)own_act_k.size(1);
@@ -2063,23 +2084,24 @@ static std::vector<torch::Tensor> cuda_vec_eval_pairs_v7_impl(
   auto opp = opp_act_m.to(torch::kCUDA, torch::kInt32).contiguous();
   auto fopts = torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
   auto iopts = torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA);
-  auto o_own = torch::empty({N, K, M, 12, thorcuda::V7_OBS_DIM}, fopts);
-  auto o_opp = torch::empty({N, K, M, 12, thorcuda::V7_OBS_DIM}, fopts);
+  auto o_own = torch::empty({N, K, M, 12, OBS_D}, fopts);
+  auto o_opp = torch::empty({N, K, M, 12, OBS_D}, fopts);
   auto rew   = torch::empty({N, K, M}, fopts);
   auto done  = torch::empty({N, K, M}, iopts);
   const int total = N * K * M;
   const int threads = 128;
   const int blocks = (total + threads - 1) / threads;
-  thorcuda::k_vec_eval_pairs_v7<V8_GEOM><<<blocks, threads>>>(
+  thorcuda::k_vec_eval_pairs_v7<V8_GEOM, V10_FEAT><<<blocks, threads>>>(
       pool->d_envs, N, K, M, own.data_ptr<int32_t>(), opp.data_ptr<int32_t>(), (float)shaping_weight,
       o_own.data_ptr<float>(), o_opp.data_ptr<float>(), rew.data_ptr<float>(), done.data_ptr<int32_t>());
   return {o_own, o_opp, rew, done};
 }
 
-template <bool V8_GEOM>
+template <bool V8_GEOM, bool V10_FEAT = false>
 static std::vector<torch::Tensor> cuda_vec_eval_pairs_v7_h2_impl(
     int64_t handle, torch::Tensor own_t1, torch::Tensor opp_t1,
     torch::Tensor own_t2, torch::Tensor opp_t2, double shaping_weight) {
+  constexpr int OBS_D = V10_FEAT ? 28 : thorcuda::V7_OBS_DIM;
   auto* pool = reinterpret_cast<thorcuda::CudaVecPool*>(handle);
   const int N = pool->num_envs;
   const int P = (int)own_t1.size(1);
@@ -2089,29 +2111,34 @@ static std::vector<torch::Tensor> cuda_vec_eval_pairs_v7_h2_impl(
   auto e2 = opp_t2.to(torch::kCUDA, torch::kInt32).contiguous();
   auto fopts = torch::TensorOptions().dtype(torch::kFloat32).device(torch::kCUDA);
   auto iopts = torch::TensorOptions().dtype(torch::kInt32).device(torch::kCUDA);
-  auto o_own2 = torch::empty({N, P, 12, thorcuda::V7_OBS_DIM}, fopts);
-  auto o_opp2 = torch::empty({N, P, 12, thorcuda::V7_OBS_DIM}, fopts);
+  auto o_own2 = torch::empty({N, P, 12, OBS_D}, fopts);
+  auto o_opp2 = torch::empty({N, P, 12, OBS_D}, fopts);
   auto rew2   = torch::empty({N, P}, fopts);
   auto done2  = torch::empty({N, P}, iopts);
   const int total = N * P;
   const int threads = 128;
   const int blocks = (total + threads - 1) / threads;
-  thorcuda::k_vec_eval_pairs_v7_h2<V8_GEOM><<<blocks, threads>>>(
+  thorcuda::k_vec_eval_pairs_v7_h2<V8_GEOM, V10_FEAT><<<blocks, threads>>>(
       pool->d_envs, N, P, o1.data_ptr<int32_t>(), e1.data_ptr<int32_t>(),
       o2.data_ptr<int32_t>(), e2.data_ptr<int32_t>(), (float)shaping_weight,
       o_own2.data_ptr<float>(), o_opp2.data_ptr<float>(), rew2.data_ptr<float>(), done2.data_ptr<int32_t>());
   return {o_own2, o_opp2, rew2, done2};
 }
 
-static std::vector<torch::Tensor> cuda_vec_get_obs_v7(int64_t h) { return cuda_vec_get_obs_v7_impl<false>(h); }
-static std::vector<torch::Tensor> cuda_vec_step_v7_selfplay(int64_t h, torch::Tensor a, torch::Tensor b, double s, int64_t sd) { return cuda_vec_step_v7_selfplay_impl<false>(h, a, b, s, sd); }
-static std::vector<torch::Tensor> cuda_vec_eval_pairs_v7(int64_t h, torch::Tensor a, torch::Tensor b, double s) { return cuda_vec_eval_pairs_v7_impl<false>(h, a, b, s); }
-static std::vector<torch::Tensor> cuda_vec_eval_pairs_v7_h2(int64_t h, torch::Tensor a1, torch::Tensor b1, torch::Tensor a2, torch::Tensor b2, double s) { return cuda_vec_eval_pairs_v7_h2_impl<false>(h, a1, b1, a2, b2, s); }
+static std::vector<torch::Tensor> cuda_vec_get_obs_v7(int64_t h) { return cuda_vec_get_obs_v7_impl<false, false>(h); }
+static std::vector<torch::Tensor> cuda_vec_step_v7_selfplay(int64_t h, torch::Tensor a, torch::Tensor b, double s, int64_t sd) { return cuda_vec_step_v7_selfplay_impl<false, false>(h, a, b, s, sd); }
+static std::vector<torch::Tensor> cuda_vec_eval_pairs_v7(int64_t h, torch::Tensor a, torch::Tensor b, double s) { return cuda_vec_eval_pairs_v7_impl<false, false>(h, a, b, s); }
+static std::vector<torch::Tensor> cuda_vec_eval_pairs_v7_h2(int64_t h, torch::Tensor a1, torch::Tensor b1, torch::Tensor a2, torch::Tensor b2, double s) { return cuda_vec_eval_pairs_v7_h2_impl<false, false>(h, a1, b1, a2, b2, s); }
 
-static std::vector<torch::Tensor> cuda_vec_get_obs_v8(int64_t h) { return cuda_vec_get_obs_v7_impl<true>(h); }
-static std::vector<torch::Tensor> cuda_vec_step_v8_selfplay(int64_t h, torch::Tensor a, torch::Tensor b, double s, int64_t sd) { return cuda_vec_step_v7_selfplay_impl<true>(h, a, b, s, sd); }
-static std::vector<torch::Tensor> cuda_vec_eval_pairs_v8(int64_t h, torch::Tensor a, torch::Tensor b, double s) { return cuda_vec_eval_pairs_v7_impl<true>(h, a, b, s); }
-static std::vector<torch::Tensor> cuda_vec_eval_pairs_v8_h2(int64_t h, torch::Tensor a1, torch::Tensor b1, torch::Tensor a2, torch::Tensor b2, double s) { return cuda_vec_eval_pairs_v7_h2_impl<true>(h, a1, b1, a2, b2, s); }
+static std::vector<torch::Tensor> cuda_vec_get_obs_v8(int64_t h) { return cuda_vec_get_obs_v7_impl<true, false>(h); }
+static std::vector<torch::Tensor> cuda_vec_step_v8_selfplay(int64_t h, torch::Tensor a, torch::Tensor b, double s, int64_t sd) { return cuda_vec_step_v7_selfplay_impl<true, false>(h, a, b, s, sd); }
+static std::vector<torch::Tensor> cuda_vec_eval_pairs_v8(int64_t h, torch::Tensor a, torch::Tensor b, double s) { return cuda_vec_eval_pairs_v7_impl<true, false>(h, a, b, s); }
+static std::vector<torch::Tensor> cuda_vec_eval_pairs_v8_h2(int64_t h, torch::Tensor a1, torch::Tensor b1, torch::Tensor a2, torch::Tensor b2, double s) { return cuda_vec_eval_pairs_v7_h2_impl<true, false>(h, a1, b1, a2, b2, s); }
+
+static std::vector<torch::Tensor> cuda_vec_get_obs_v10(int64_t h) { return cuda_vec_get_obs_v7_impl<true, true>(h); }
+static std::vector<torch::Tensor> cuda_vec_step_v10_selfplay(int64_t h, torch::Tensor a, torch::Tensor b, double s, int64_t sd) { return cuda_vec_step_v7_selfplay_impl<true, true>(h, a, b, s, sd); }
+static std::vector<torch::Tensor> cuda_vec_eval_pairs_v10(int64_t h, torch::Tensor a, torch::Tensor b, double s) { return cuda_vec_eval_pairs_v7_impl<true, true>(h, a, b, s); }
+static std::vector<torch::Tensor> cuda_vec_eval_pairs_v10_h2(int64_t h, torch::Tensor a1, torch::Tensor b1, torch::Tensor a2, torch::Tensor b2, double s) { return cuda_vec_eval_pairs_v7_h2_impl<true, true>(h, a1, b1, a2, b2, s); }
 
 PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("cuda_vec_create", &cuda_vec_create, "Create GPU-resident Thorvarium env pool");
@@ -2133,4 +2160,8 @@ PYBIND11_MODULE(TORCH_EXTENSION_NAME, m) {
   m.def("cuda_vec_step_v8_selfplay", &cuda_vec_step_v8_selfplay, "Step GPU env pool with ThorNet-v8 actions");
   m.def("cuda_vec_eval_pairs_v8", &cuda_vec_eval_pairs_v8, "Eval KxM ThorNet-v8 action pairs on GPU");
   m.def("cuda_vec_eval_pairs_v8_h2", &cuda_vec_eval_pairs_v8_h2, "Eval 2-ply H=2 ThorNet-v8 pairs on GPU");
+  m.def("cuda_vec_get_obs_v10", &cuda_vec_get_obs_v10, "Get ThorNet-v10 12x28 entity obs (side, ship3, edge_dist, k>=1 cover) on GPU");
+  m.def("cuda_vec_step_v10_selfplay", &cuda_vec_step_v10_selfplay, "Step GPU env pool with ThorNet-v10 actions");
+  m.def("cuda_vec_eval_pairs_v10", &cuda_vec_eval_pairs_v10, "Eval KxM ThorNet-v10 action pairs on GPU");
+  m.def("cuda_vec_eval_pairs_v10_h2", &cuda_vec_eval_pairs_v10_h2, "Eval 2-ply H=2 ThorNet-v10 pairs on GPU");
 }

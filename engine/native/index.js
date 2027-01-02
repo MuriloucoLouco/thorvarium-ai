@@ -697,6 +697,7 @@ function set_stage2_nnue_native(sizes, params, blend = 0.0) {
 }
 
 module.exports = {
+  lab: (a) => native.lab(a),
   is_native_available,
   simulate_turn_native,
   run_double_oracle_native,

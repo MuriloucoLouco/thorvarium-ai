@@ -91,14 +91,14 @@ def verify_export(label: str, net: ThorNet, json_path: str):
     max_v = max_p = max_m = max_t = max_l = max_w = 0.0
     c1_geom_ok = False
     for item in payload["results"]:
-        obs = torch.tensor(item["obs"], dtype=torch.float32).view(1, TOKENS, FEAT_DIM)
+        obs = torch.tensor(item["obs"], dtype=torch.float32).view(1, TOKENS, net.in_dim)
         if item["cen"] == 1 and obs[0, 6, 3].item() > 0.01 and obs[0, 6, 4].item() > 0.01:
             c1_geom_ok = True
         with torch.no_grad():
             tokens, pooled, _, val = net.encode(obs)
             opp_alive = obs[:, 3:6, 0] > 0.5
             opp_alive = torch.where(opp_alive.any(dim=-1, keepdim=True), opp_alive, torch.ones_like(opp_alive))
-            ctx = torch.zeros((1, net.coord_dim), dtype=torch.float32)
+            ctx, _ = net.get_init_ctx(pooled)
             lm_list, lt_list, ll_list, lw_list = [], [], [], []
             for s in range(3):
                 lm, lt, ll, lw = net._ship_logits(tokens[:, s], pooled, ctx, opp_alive)
@@ -140,7 +140,7 @@ def main():
             verify_export(name, net, full)
 
     with tempfile.TemporaryDirectory() as tmpdir:
-        for version, preset in [(7, "fast"), (8, "fast"), (8, "large"), (9, "fast"), (9, "medium"), (9, "large")]:
+        for version, preset in [(7, "fast"), (8, "fast"), (9, "medium"), (10, "fast"), (10, "medium")]:
             torch.manual_seed(42 + version * 10)
             net = ThorNet.from_preset(preset, version=version).eval()
             jp = os.path.join(tmpdir, f"v{version}_{preset}.json")

@@ -23,10 +23,47 @@ import torch
 import torch.nn.functional as F
 
 from cfr import batched_cfr_plus
-from thornet import ThorNet, TOKENS, FEAT_DIM, MOVE_BINS, TGT_BINS, LEAD_BINS, WEP_BINS, hl_gauss_targets
+from thornet import ThorNet, TOKENS, FEAT_DIM, FEAT_DIM_V10, MOVE_BINS, TGT_BINS, LEAD_BINS, WEP_BINS, hl_gauss_targets
 
 BC_RECORD_FLOATS = TOKENS * FEAT_DIM + 12 + 1
 TOP_NASH_K = 4
+
+# Precomputed mirror lookup tables for 4-mirror data augmentation (flip_x, flip_y)
+_MV_FLIP_X = torch.tensor([0] + [1 + ((8 - a) % 16) for a in range(16)] + [17 + ((8 - a) % 16) for a in range(16)], dtype=torch.long)
+_MV_FLIP_Y = torch.tensor([0] + [1 + ((16 - a) % 16) for a in range(16)] + [17 + ((16 - a) % 16) for a in range(16)], dtype=torch.long)
+_LD_FLIP_X = torch.tensor([0] + [1 + ((4 - a) % 8) for a in range(8)], dtype=torch.long)
+_LD_FLIP_Y = torch.tensor([0] + [1 + ((8 - a) % 8) for a in range(8)], dtype=torch.long)
+
+
+@torch.no_grad()
+def _augment_4mirror_batch(obs: torch.Tensor, acts_k: torch.Tensor, aux_opp_act: torch.Tensor):
+    """Apply random 4-mirror symmetry (id, flip_x, flip_y, flip_xy) to cure 0.8-0.96 sigma mirror drift."""
+    B = obs.shape[0]
+    dev = obs.device
+    fx = torch.rand((B,), device=dev) < 0.5
+    fy = torch.rand((B,), device=dev) < 0.5
+    obs = obs.clone()
+    acts_k = acts_k.clone()
+    aux_opp_act = aux_opp_act.clone()
+    if fx.any():
+        mvx = _MV_FLIP_X.to(dev)
+        ldx = _LD_FLIP_X.to(dev)
+        obs[fx, :, 5] = -obs[fx, :, 5]
+        obs[fx, :, 7] = -obs[fx, :, 7]
+        acts_k[fx, :, :, 0] = mvx[acts_k[fx, :, :, 0].clamp(0, MOVE_BINS - 1)]
+        acts_k[fx, :, :, 2] = ldx[acts_k[fx, :, :, 2].clamp(0, LEAD_BINS - 1)]
+        aux_opp_act[fx, :, 0] = mvx[aux_opp_act[fx, :, 0].clamp(0, MOVE_BINS - 1)]
+        aux_opp_act[fx, :, 2] = ldx[aux_opp_act[fx, :, 2].clamp(0, LEAD_BINS - 1)]
+    if fy.any():
+        mvy = _MV_FLIP_Y.to(dev)
+        ldy = _LD_FLIP_Y.to(dev)
+        obs[fy, :, 6] = -obs[fy, :, 6]
+        obs[fy, :, 8] = -obs[fy, :, 8]
+        acts_k[fy, :, :, 0] = mvy[acts_k[fy, :, :, 0].clamp(0, MOVE_BINS - 1)]
+        acts_k[fy, :, :, 2] = ldy[acts_k[fy, :, :, 2].clamp(0, LEAD_BINS - 1)]
+        aux_opp_act[fy, :, 0] = mvy[aux_opp_act[fy, :, 0].clamp(0, MOVE_BINS - 1)]
+        aux_opp_act[fy, :, 2] = ldy[aux_opp_act[fy, :, 2].clamp(0, LEAD_BINS - 1)]
+    return obs, acts_k, aux_opp_act
 
 
 def _policy_ce_per_sample(lm, lt, ll, lw, act, alive, opp_alive=None):
@@ -57,7 +94,7 @@ def compute_loss(net: ThorNet, obs: torch.Tensor, act: torch.Tensor, val_tgt: to
     if net.value_bins == 1:
         l_v = F.mse_loss(pred_v, val_tgt)
     else:
-        target_dist = hl_gauss_targets(val_tgt, n_bins=net.value_bins, sigma=0.04)
+        target_dist = hl_gauss_targets(val_tgt, n_bins=net.value_bins, sigma=(None if net.version >= 10 else 0.04))
         l_v = -(target_dist * F.log_softmax(val_logits.float(), dim=-1)).sum(dim=-1).mean()
 
     loss_pi = l_mv + l_tg + l_ld + 0.6 * l_wp
@@ -128,7 +165,7 @@ def compute_loss_v9(
 
     loss_pi = loss_pi_per_sample.mean() - ent_coef * ent_accum
 
-    target_dist = hl_gauss_targets(val_tgt, n_bins=net.value_bins, sigma=0.04)
+    target_dist = hl_gauss_targets(val_tgt, n_bins=net.value_bins, sigma=(None if net.version >= 10 else 0.04))
     l_v = -(target_dist * F.log_softmax(val_logits.float(), dim=-1)).sum(dim=-1).mean()
 
     # KataGo-style auxiliary physics & opponent modeling losses (masked by has_aux)
@@ -168,9 +205,9 @@ def compute_loss_v9(
 
 
 class GpuReplayBuffer:
-    def __init__(self, cap: int, device: torch.device, v9_mode: bool = False):
+    def __init__(self, cap: int, device: torch.device, v9_mode: bool = False, in_dim: int = FEAT_DIM):
         self.cap, self.device, self.size, self.ptr, self.v9_mode = cap, device, 0, 0, v9_mode
-        self.obs = torch.zeros((cap, TOKENS, FEAT_DIM), device=device, dtype=torch.float32)
+        self.obs = torch.zeros((cap, TOKENS, in_dim), device=device, dtype=torch.float32)
         self.val = torch.zeros((cap,), device=device, dtype=torch.float32)
         if v9_mode:
             self.acts_k = torch.zeros((cap, TOP_NASH_K, 3, 4), device=device, dtype=torch.uint8)
@@ -268,8 +305,8 @@ def _gpu_best_response_polish(net, eval_pairs, obs_own, own_k, opp_m, q_mat, o_o
 
     mo_own, mo_opp, m_rew, m_done = eval_pairs(mutants, opp_m, shaping_weight=shaping)
     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-        _, _, _, mv_o = net.encode(mo_own.reshape(-1, TOKENS, FEAT_DIM))
-        _, _, _, mv_e = net.encode(mo_opp.reshape(-1, TOKENS, FEAT_DIM))
+        _, _, _, mv_o = net.encode(mo_own.reshape(-1, TOKENS, net.in_dim))
+        _, _, _, mv_e = net.encode(mo_opp.reshape(-1, TOKENS, net.in_dim))
     mq = m_rew + (1.0 - m_done.float()) * gamma * (0.5 * (mv_o.float() - mv_e.float())).view(N, P_mut, M)
 
     # Expected payoff vs opponent Nash mixture pi_e0
@@ -330,8 +367,12 @@ def run_warmstart_bc(net: ThorNet, bc_path: str, device: torch.device, epochs: i
     va, tr = raw[-n_val:], raw[:-n_val]
 
     def to_t(arr):
+        o = torch.from_numpy(arr[:, :288].copy()).view(-1, TOKENS, FEAT_DIM).to(device)
+        if net.in_dim > FEAT_DIM:
+            pad = torch.zeros((o.shape[0], TOKENS, net.in_dim - FEAT_DIM), device=device, dtype=o.dtype)
+            o = torch.cat([o, pad], dim=-1)
         return (
-            torch.from_numpy(arr[:, :288].copy()).view(-1, TOKENS, FEAT_DIM).to(device),
+            o,
             torch.from_numpy(arr[:, 288:300].copy()).long().view(-1, 3, 4).to(device),
             torch.from_numpy(arr[:, 300].copy()).to(device),
         )
@@ -403,18 +444,21 @@ def train_rl_gpu(args):
 
     env = CudaVecThorvariumEnv(num_envs=args.num_envs, verbose=False)
     env.reset_gpu(opp_mode=3, base_seed=args.seed)
-    get_obs = env.get_obs_v8_gpu if args.version >= 8 else env.get_obs_v7_gpu
-    eval_pairs = env.eval_pairs_v8_gpu if args.version >= 8 else env.eval_pairs_v7_gpu
-    eval_h2 = env.eval_pairs_v8_h2_gpu if args.version >= 8 else env.eval_pairs_v7_h2_gpu
-    step_sp = env.step_v8_selfplay_gpu if args.version >= 8 else env.step_v7_selfplay_gpu
+    if args.version >= 10:
+        get_obs, eval_pairs, eval_h2, step_sp = env.get_obs_v10_gpu, env.eval_pairs_v10_gpu, env.eval_pairs_v10_h2_gpu, env.step_v10_selfplay_gpu
+    elif args.version >= 8:
+        get_obs, eval_pairs, eval_h2, step_sp = env.get_obs_v8_gpu, env.eval_pairs_v8_gpu, env.eval_pairs_v8_h2_gpu, env.step_v8_selfplay_gpu
+    else:
+        get_obs, eval_pairs, eval_h2, step_sp = env.get_obs_v7_gpu, env.eval_pairs_v7_gpu, env.eval_pairs_v7_h2_gpu, env.step_v7_selfplay_gpu
 
     obs_own, obs_opp = get_obs()
+    in_dim = net.in_dim
     N, K, M = args.num_envs, args.k_cands, args.m_cands
     league_envs = int(N * 0.40)
-    buf = GpuReplayBuffer(cap=180000 if is_v9 else 220000, device=device, v9_mode=is_v9)
+    buf = GpuReplayBuffer(cap=180000 if is_v9 else 220000, device=device, v9_mode=is_v9, in_dim=in_dim)
     MAX_EP = 38
 
-    ep_obs = torch.zeros((N, MAX_EP, TOKENS, FEAT_DIM), device=device)
+    ep_obs = torch.zeros((N, MAX_EP, TOKENS, in_dim), device=device)
     ep_eqv = torch.zeros((N, MAX_EP), device=device)
     ep_len = torch.zeros((N,), device=device, dtype=torch.long)
     if is_v9:
@@ -424,7 +468,7 @@ def train_rl_gpu(args):
         ep_kill = torch.zeros((N, MAX_EP, 6), device=device, dtype=torch.float32)
         ep_opp_act = torch.zeros((N, MAX_EP, 3, 4), device=device, dtype=torch.uint8)
         # Dual-perspective buffers for self-play envs
-        ep_obs_opp = torch.zeros((N, MAX_EP, TOKENS, FEAT_DIM), device=device)
+        ep_obs_opp = torch.zeros((N, MAX_EP, TOKENS, in_dim), device=device)
         ep_act_k_opp = torch.zeros((N, MAX_EP, TOP_NASH_K, 3, 4), device=device, dtype=torch.uint8)
         ep_pi_k_opp = torch.zeros((N, MAX_EP, TOP_NASH_K), device=device, dtype=torch.float32)
         ep_dmg_opp = torch.zeros((N, MAX_EP, 6), device=device, dtype=torch.float32)
@@ -471,8 +515,8 @@ def train_rl_gpu(args):
             o_own_km, o_opp_km, rew_km, done_km = eval_pairs(own_k, opp_m, shaping_weight=args.shaping)
             total_evals += N * K * M
             with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                _, _, _, v_o = net.encode(o_own_km.reshape(-1, TOKENS, FEAT_DIM))
-                _, _, _, v_e = net.encode(o_opp_km.reshape(-1, TOKENS, FEAT_DIM))
+                _, _, _, v_o = net.encode(o_own_km.reshape(-1, TOKENS, in_dim))
+                _, _, _, v_e = net.encode(o_opp_km.reshape(-1, TOKENS, in_dim))
             q_mat = rew_km + (1.0 - done_km.float()) * args.gamma * (0.5 * (v_o.float() - v_e.float())).view(N, K, M)
 
             if is_v9 and args.br_polish:
@@ -487,16 +531,16 @@ def train_rl_gpu(args):
                 top_flat = (pi_o1.unsqueeze(2) * pi_e1.unsqueeze(1)).view(N, K * M).topk(P, dim=-1).indices
                 own_t1 = own_k.gather(1, (top_flat // M).unsqueeze(-1).unsqueeze(-1).expand(N, P, 3, 4))
                 opp_t1 = opp_m.gather(1, (top_flat % M).unsqueeze(-1).unsqueeze(-1).expand(N, P, 3, 4))
-                o1_o = o_own_km.view(N, K * M, TOKENS, FEAT_DIM).gather(1, top_flat.unsqueeze(-1).unsqueeze(-1).expand(N, P, TOKENS, FEAT_DIM))
-                o1_e = o_opp_km.view(N, K * M, TOKENS, FEAT_DIM).gather(1, top_flat.unsqueeze(-1).unsqueeze(-1).expand(N, P, TOKENS, FEAT_DIM))
+                o1_o = o_own_km.view(N, K * M, TOKENS, in_dim).gather(1, top_flat.unsqueeze(-1).unsqueeze(-1).expand(N, P, TOKENS, in_dim))
+                o1_e = o_opp_km.view(N, K * M, TOKENS, in_dim).gather(1, top_flat.unsqueeze(-1).unsqueeze(-1).expand(N, P, TOKENS, in_dim))
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    own_t2, _ = net.sample_k_unique(o1_o.reshape(-1, TOKENS, FEAT_DIM), k_samples=1, temp=0.0)
-                    opp_t2, _ = net.sample_k_unique(o1_e.reshape(-1, TOKENS, FEAT_DIM), k_samples=1, temp=0.0)
+                    own_t2, _ = net.sample_k_unique(o1_o.reshape(-1, TOKENS, in_dim), k_samples=1, temp=0.0)
+                    opp_t2, _ = net.sample_k_unique(o1_e.reshape(-1, TOKENS, in_dim), k_samples=1, temp=0.0)
                 o2_o, o2_e, r2, d2 = eval_h2(own_t1, opp_t1, own_t2[:, 0].view(N, P, 3, 4), opp_t2[:, 0].view(N, P, 3, 4), shaping_weight=args.shaping)
                 total_evals += N * P
                 with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
-                    _, _, _, v2_o = net.encode(o2_o.reshape(-1, TOKENS, FEAT_DIM))
-                    _, _, _, v2_e = net.encode(o2_e.reshape(-1, TOKENS, FEAT_DIM))
+                    _, _, _, v2_o = net.encode(o2_o.reshape(-1, TOKENS, in_dim))
+                    _, _, _, v2_e = net.encode(o2_e.reshape(-1, TOKENS, in_dim))
                 q2_p = r2 + (1.0 - d2.float()) * args.gamma * (0.5 * (v2_o.float() - v2_e.float())).view(N, P)
                 q_h2_p = rew_km.view(N, K * M).gather(1, top_flat) + (1.0 - done_km.view(N, K * M).gather(1, top_flat).float()) * args.gamma * q2_p
                 qf = q_mat.view(N, K * M).clone()
@@ -553,7 +597,10 @@ def train_rl_gpu(args):
                             wins_l.append(1.0 if int(win[ei].item()) > 0 else (0.5 if int(win[ei].item()) == 0 else 0.0))
                         disc = torch.pow(torch.tensor(args.gamma, device=device), torch.arange(L - 1, -1, -1, device=device, dtype=torch.float32))
                         z_disc = float(rew[ei].item()) * disc
-                        v_t = (0.70 * z_disc + 0.30 * ep_eqv[ei, :L]).clamp(-1.0, 1.0)
+                        # Decay search-eq weight 0.30 -> 0.10 in v10 so value converges to true game outcomes
+                        w_eq = (0.30 - 0.20 * prog) if args.version >= 10 else 0.30
+                        w_z = 1.0 - w_eq
+                        v_t = (w_z * z_disc + w_eq * ep_eqv[ei, :L]).clamp(-1.0, 1.0)
                         hax = torch.ones((L,), device=device, dtype=torch.bool)
                         hax[-1] = False  # terminal step has reset obs_next
                         ol.append(ep_obs[ei, :L]); akl.append(ep_act_k[ei, :L]); pkl.append(ep_pi_k[ei, :L])
@@ -561,7 +608,7 @@ def train_rl_gpu(args):
                         opal.append(ep_opp_act[ei, :L]); haxl.append(hax)
                         # Dual-perspective replay on pure self-play envs!
                         if ei >= league_envs:
-                            v_e = (0.70 * (-z_disc) + 0.30 * (-ep_eqv[ei, :L])).clamp(-1.0, 1.0)
+                            v_e = (w_z * (-z_disc) + w_eq * (-ep_eqv[ei, :L])).clamp(-1.0, 1.0)
                             ol.append(ep_obs_opp[ei, :L]); akl.append(ep_act_k_opp[ei, :L]); pkl.append(ep_pi_k_opp[ei, :L])
                             vl.append(v_e); dmgl.append(ep_dmg_opp[ei, :L]); killl.append(ep_kill_opp[ei, :L])
                             opal.append(ep_own_act[ei, :L]); haxl.append(hax)
@@ -595,6 +642,8 @@ def train_rl_gpu(args):
                 opt.zero_grad(set_to_none=True)
                 if is_v9:
                     bo, bak, bpk, bv, bdmg, bkill, bopp, bhax = buf.sample(args.batch_size)
+                    if args.version >= 10:
+                        bo, bak, bopp = _augment_4mirror_batch(bo, bak, bopp)
                     with torch.amp.autocast("cuda", dtype=torch.bfloat16, enabled=use_bf16):
                         l_pi, l_v, l_aux, st_b = compute_loss_v9(net, bo, bak, bpk, bv, bdmg, bkill, bopp, bhax, ent_coef=args.ent_coef)
                     (l_pi + val_w * l_v + l_aux).backward()
@@ -649,18 +698,23 @@ def train_rl_gpu(args):
 
 def smoke_cpu():
     torch.manual_seed(42)
-    for ver, preset in [(7, "fast"), (8, "fast"), (9, "medium")]:
+    for ver, preset in [(7, "fast"), (8, "fast"), (9, "medium"), (10, "fast")]:
         net = ThorNet.from_preset(preset, version=ver)
-        obs = torch.zeros((16, TOKENS, FEAT_DIM))
+        obs = torch.zeros((16, TOKENS, net.in_dim))
         obs[:, :6, 0] = 1.0
+        obs[:, :6, 3] = 0.65
+        obs[:, :6, 14] = 1.0  # torpedo
         obs[:, 7:9, 0] = 1.0  # colliding asteroids
         obs[:, 7:9, 3:5] = 0.12
         acts, _ = net.sample_k_unique(obs, k_samples=8 if ver >= 9 else 4, stratified=(ver >= 9))
         if ver >= 9:
             pi_k = torch.tensor([[0.5, 0.25, 0.15, 0.10]] * 16)
+            bo, bak, bopp = (obs, acts[:, :4].long(), acts[:, 0].long())
+            if ver >= 10:
+                bo, bak, bopp = _augment_4mirror_batch(bo, bak, bopp)
             l_pi, l_v, l_aux, _ = compute_loss_v9(
-                net, obs, acts[:, :4].long(), pi_k, torch.zeros(16),
-                torch.zeros(16, 6), torch.zeros(16, 6), acts[:, 0].long(), torch.ones(16, dtype=torch.bool),
+                net, bo, bak, pi_k, torch.zeros(16),
+                torch.zeros(16, 6), torch.zeros(16, 6), bopp, torch.ones(16, dtype=torch.bool),
             )
             (l_pi + l_v + l_aux).backward()
             print(f"[SMOKE ThorNet v{ver}:{preset} OK] infer_params={net.count_params():,} total_params={net.count_params(True):,} l_pi={l_pi.item():.3f} l_v={l_v.item():.3f} l_aux={l_aux.item():.3f}")
@@ -673,9 +727,9 @@ def smoke_cpu():
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--smoke-cpu", action="store_true")
-    ap.add_argument("--version", type=int, default=9, choices=[7, 8, 9])
-    ap.add_argument("--preset", type=str, default="medium", choices=["fast", "medium", "large"])
-    ap.add_argument("--num-envs", type=int, default=256)
+    ap.add_argument("--version", type=int, default=10, choices=[7, 8, 9, 10])
+    ap.add_argument("--preset", type=str, default="fast", choices=["fast", "medium", "large"])
+    ap.add_argument("--num-envs", type=int, default=512)
     ap.add_argument("--k-cands", type=int, default=8)
     ap.add_argument("--m-cands", type=int, default=8)
     ap.add_argument("--h2-top", type=int, default=8)
@@ -685,10 +739,10 @@ def main():
     ap.add_argument("--no-bf16", dest="bf16", action="store_false")
     ap.add_argument("--gamma", type=float, default=0.99)
     ap.add_argument("--shaping", type=float, default=0.0)
-    ap.add_argument("--minutes", type=float, default=30.0)
-    ap.add_argument("--lr", type=float, default=4e-4)
+    ap.add_argument("--minutes", type=float, default=120.0)
+    ap.add_argument("--lr", type=float, default=5e-4)
     ap.add_argument("--batch-size", type=int, default=512)
-    ap.add_argument("--grad-steps", type=int, default=4)
+    ap.add_argument("--grad-steps", type=int, default=8)
     ap.add_argument("--ent-coef", type=float, default=0.008)
     ap.add_argument("--bc-data", type=str, default="")
     ap.add_argument("--bc-epochs", type=int, default=12)

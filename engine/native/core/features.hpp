@@ -3,6 +3,9 @@
 #include "physics.hpp"
 
 namespace thor {
+struct LabCfg { double v[16] = {0,0.0133,0.44,0,2000.0,0.65,14,0,0,0,0,0,9,0,0,0}; };
+inline thread_local LabCfg g_lab;
+
 struct EvalWeights {
   double hp_own, hp_enemy, alive_bonus, low_hp_enemy_bonus;
   double disabled_enemy_bonus, disabled_own_penalty, cloak_ready_bonus;
@@ -575,9 +578,63 @@ static NnueNet g_stage2_nnue;
 static std::vector<float> g_stage2_nnue_buf;
 static double g_stage2_blend = 0.0;
 
-double evaluate_state_cpp(const State& st, int team, const EvalWeights& w, const NnueNet& nn) {
-  if (st.outcome == 1) return (team == 1) ? 10000.0 : -10000.0;
-  if (st.outcome == 2) return (team == 2) ? 10000.0 : -10000.0;
+#include "expo_table.hpp"
+// Exposicao posicional: dano esperado de Nash no PROXIMO turno (tabela exata da fisica) + borda + cerco + LoS
+inline double ship_exposure(const State& st, const Ship& t, int shooter_team) {
+  double tot = 0.0, best1 = 0.0; double ang[3]; int na = 0;
+  for (int i = (shooter_team==1?1:4), e = i+3; i < e; ++i) {
+    const Ship& s = st.ships[i];
+    if (!s.alive || s.disabled) continue;
+    const double dx = t.x - s.x, dy = t.y - s.y, d = std::sqrt(dx*dx+dy*dy);
+    const double u = std::clamp((d-40.0)/40.0, 0.0, 11.999); const int k=(int)u; const double fr=u-k;
+    const bool blk = st.cenario==1 && segment_hits_any_asteroid_cpp(st, s.x, s.y, t.x, t.y);
+    double b = 0.0; const int ws[2]={s.arma1,s.arma2};
+    for (int q=0;q<2;++q){ const int w=ws[q]; if (w<1||w>8) continue; if (blk && (w==W_TORPEDO||w==W_TRIPLE_TORPEDO)) continue;
+      const double v=(1-fr)*EXPO_T[w][t.model][k]+fr*EXPO_T[w][t.model][k+1]; if (v>b) b=v; }
+    if (b<=0) continue; tot += b; ang[na++]=std::atan2(dy,dx);
+  }
+  if (tot<=0) return 0.0;
+  const double ex=std::min(t.x-ARENA_MIN_X,ARENA_MAX_X-t.x)/(0.55*t.speed), ey=std::min(t.y-ARENA_MIN_Y,ARENA_MAX_Y-t.y)/(0.55*t.speed);
+  tot *= (1.0+0.35*std::max(0.0,1.0-ex))*(1.0+0.35*std::max(0.0,1.0-ey));
+  if (na>=2){ double mx=0; for(int a=0;a<na;++a)for(int b=a+1;b<na;++b){ double df=std::fabs(ang[a]-ang[b]); if(df>PI) df=2*PI-df; if (df>PI/2) df=PI-df; mx=std::max(mx,df);} tot*= 0.75+0.5*std::min(1.0,mx/(50.0*DEG_TO_RAD)); }
+  if (t.disabled) tot *= 3.0;
+  return tot;
+}
+inline double exposure_term(const State& st, int team) {
+  double v=0.0;
+  for (int i=1;i<=6;++i){ const Ship& s=st.ships[i]; if(!s.alive) continue;
+    const double x=ship_exposure(st,s,s.team==1?2:1); const double pk=std::min(1.0,x/std::max(60.0,s.hp));
+    const double c=std::min(x,s.hp)+300.0*pk*pk; v += (s.team==team)?-c:c; }
+  return v;
+}
+// 108 atributos: v3(80) + exposicao(6) + lado(1) + posicao da nave 3(4) + hp abs(6) + velocidade(6) + borda(5)
+inline void extract_features_108(const State& st, int team, float out[108]) {
+  extract_features_v3(st, team, out); for (int i=80;i<108;++i) out[i]=0.0f;
+  const Ship* own[3]; const Ship* opp[3]; int no=0, ne=0;
+  for (int i=1;i<=6;++i){ if (st.ships[i].team==team) own[no++]=&st.ships[i]; else opp[ne++]=&st.ships[i]; }
+  auto cmp=[](const Ship*a,const Ship*b){return (a->alive?a->hp:-1.0)>(b->alive?b->hp:-1.0);};
+  std::sort(own,own+3,cmp); std::sort(opp,opp+3,cmp);
+  for (int i=0;i<3;++i) for (int q=0;q<2;++q){ const Ship* s=q?opp[i]:own[i]; if(!s->alive) continue;
+    const double x=ship_exposure(st,*s,s->team==1?2:1);
+    out[80+q*3+i]=(float)std::min(2.0,x/std::max(100.0,s->hp));
+    out[91+q*3+i]=(float)(s->hp/1200.0); out[97+q*3+i]=(float)(s->speed/360.0);
+    if(!q) { const double ed=std::min({s->x-ARENA_MIN_X,ARENA_MAX_X-s->x,s->y-ARENA_MIN_Y,ARENA_MAX_Y-s->y}); out[103]+=(float)(std::max(0.0,80.0-ed)/240.0);} 
+    else { const double ed=std::min({s->x-ARENA_MIN_X,ARENA_MAX_X-s->x,s->y-ARENA_MIN_Y,ARENA_MAX_Y-s->y}); out[104]+=(float)(std::max(0.0,80.0-ed)/240.0);} }
+  const float sd=(team==1)?1.0f:-1.0f; out[86]=sd; out[87]=st.ships[3].alive?0.0f:sd;
+  if (st.ships[3].alive) out[88]=sd*(float)(st.ships[3].hp/1200.0);
+  int e2=0; for(int i=4;i<=6;++i) if(st.ships[i].alive) e2++; out[89]=(!st.ships[3].alive && e2<=1)?sd:0.0f; out[90]=(!st.ships[3].alive && e2==2)?sd:0.0f;
+  out[105]=(float)(exposure_term(st,team)/900.0);
+}
+double evaluate_state_cpp_base(const State& st, int team, const EvalWeights& w, const NnueNet& nn);
+inline double evaluate_state_cpp(const State& st, int team, const EvalWeights& w, const NnueNet& nn) {
+  double v = evaluate_state_cpp_base(st, team, w, nn);
+  if (st.outcome==0 && g_lab.v[9]!=0.0) v += g_lab.v[9]*exposure_term(st,team);
+  if (st.outcome==0 && g_lab.v[13]!=0.0 && !st.ships[3].alive) v += ((team==1)?1.0:-1.0)*g_lab.v[13];
+  return v;
+}
+double evaluate_state_cpp_base(const State& st, int team, const EvalWeights& w, const NnueNet& nn) {
+  if (st.outcome == 1) return (team == 1) ? g_lab.v[4] : -g_lab.v[4];
+  if (st.outcome == 2) return (team == 2) ? g_lab.v[4] : -g_lab.v[4];
   if (st.outcome == 3) return 0.0;
 
   double score = 0.0;
@@ -645,6 +702,9 @@ double evaluate_state_cpp(const State& st, int team, const EvalWeights& w, const
       float feat96[96];
       extract_features_v4(st, team, feat96);
       nn_val = nn.forward(feat96) * 1600.0;
+    } else if (nn.sizes[0] == 108) {
+      float f108[108]; extract_features_108(st, team, f108);
+      nn_val = nn.forward(f108) * 1600.0;
     } else if (nn.sizes[0] == 80) {
       float feat80[80];
       extract_features_v3(st, team, feat80);

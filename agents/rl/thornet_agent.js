@@ -23,6 +23,7 @@ const DEFAULT_V7_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'thornet
 const DEFAULT_V7_BC_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'legacy', 'thornet_v7_bc.json');
 const DEFAULT_V8_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'thornet_v8_fast.json');
 const DEFAULT_V9_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'thornet_v9_medium.json');
+const DEFAULT_V10_JSON_PATH = path.join(__dirname, '..', '..', 'models', 'thornet_v10_fast.json');
 
 const THORNET_DEFAULT_LOADOUTS = Object.freeze([
   [
@@ -79,7 +80,7 @@ function load_thornet(json_path = null) {
     c.ff_dim || 256,
     c.coord_dim || 64,
     c.value_bins || 1,
-    (meta.version && meta.version >= 9) ? 2 : ((meta.version && meta.version >= 8) ? 1 : 0),
+    (meta.version && meta.version >= 10) ? 3 : ((meta.version && meta.version >= 9) ? 2 : ((meta.version && meta.version >= 8) ? 1 : 0)),
   ]);
   const net = { meta, raw_weights, cfg, path: abs };
   _thornet_cache.set(abs, { mtimeMs: st.mtimeMs, net });
@@ -150,7 +151,7 @@ function create_thornet_h2_agent({
       const regime = classify_regime(eng, team);
       const budget_ms = allocate_turn_budget(base_budget, regime);
 
-      const k_my = Math.max(2, my_neural_seeds);
+      const no_net = my_neural_seeds === 0; const k_my = Math.max(2, my_neural_seeds);
       const k_opp = Math.max(2, opp_neural_seeds);
       const my_net = v7_sample_k_native(eng, net.raw_weights, net.cfg, team, k_my, 1.0, (seed * 31 + 7) | 0);
       const opp_net = v7_sample_k_native(eng, net.raw_weights, net.cfg, enemy_team, k_opp, 1.0, (seed * 37 + 13) | 0);
@@ -160,8 +161,8 @@ function create_thornet_h2_agent({
       const my_surg = generate_surgical_tactical_seeds(eng, team, { grandmaster: grandmaster_seeds, formations });
       const opp_surg = generate_surgical_tactical_seeds(eng, enemy_team, { grandmaster: grandmaster_seeds, formations });
 
-      const my_seeds = [...my_net.plans, ...my_surg, ...my_heur];
-      const opp_seeds = [...opp_net.plans, ...opp_surg, ...opp_heur];
+      const my_seeds = [...(no_net ? [] : my_net.plans), ...my_surg, ...my_heur];
+      const opp_seeds = [...(no_net ? [] : opp_net.plans), ...opp_surg, ...opp_heur];
 
       const res = run_super_hybrid_v7_native({
         eng,
@@ -196,6 +197,7 @@ module.exports = {
   DEFAULT_V7_BC_JSON_PATH,
   DEFAULT_V8_JSON_PATH,
   DEFAULT_V9_JSON_PATH,
+  DEFAULT_V10_JSON_PATH,
   load_thornet,
   load_v7_net: load_thornet,
   create_thornet_pure_agent,
