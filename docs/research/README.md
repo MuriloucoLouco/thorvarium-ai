@@ -20,8 +20,11 @@ Under the audited protocol (420–240 mirrored games per matchup, paired bootstr
 | **Patched search vs `v8-h2`** | **100 ms** | **240** | **61.3%** | **+80** | **`[+41, +119]`** |
 | **Patched search vs `v9-h2`** | **100 ms** | **240** | **62.5%** | **+89** | **`[+51, +127]`** |
 | **Patched search vs `v7-h2`** | **500 ms** | **240** | **67.1%** | **+124** | **`[+80, +168]`** |
+| **`ThorNet-v10` (`fast`, 227k) pure vs `v8-pure`** | **pure** | **80** | **61.9%** | **+84** | **`[+17, +163]`** |
+| `ThorNet-v10` pure vs `v7-pure` / `v9-pure` | pure | 80 each | 53.1% / 50.6% | +22 / +4 | `[-48, +93]` / `[-70, +75]` |
+| `ThorNet-v10` H=2 vs `v8-h2` / `v9-h2` / `v7-h2` | 100 ms | 80 each | 56.9% / 53.1% / 50.6% | +48 / +22 / +4 | `results/bench_v10_report.md` |
 
-All three search fixes (`models/nnue_v10.json` 108-feature evaluator, initial `opp_pool` trimmed to `9` with Double Oracle expanding to `14`, terminal victory scale `2000`, and calibrated `est_fwd_ms`) are now active by default in the repository.
+All three search fixes (`models/nnue_v10.json` 108-feature evaluator, initial `opp_pool` trimmed to `9` with Double Oracle expanding to `14`, terminal victory scale `2000`, and calibrated `est_fwd_ms`) are now active by default in the repository. On the 8-family SIB benchmark (`150` games @ `50 ms` vs `thornet-v7-h2`), `thornet-v10-h2` scores **72.2% overall** (`cerco: 95%`, `emp_trava: 92.5%`, `nave3_sacrificio: 90%`).
 
 ## Contents
 

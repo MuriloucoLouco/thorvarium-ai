@@ -95,6 +95,7 @@ Large training datasets and telemetry archives are not tracked by git (see `.git
 
 - [`v8.1-datasets`](https://github.com/MuriloucoLouco/thorvarium-ai/releases/tag/v8.1-datasets) — expert datasets and warm-start buffers. Download into `gpu_pack/` (`v8_expert_dataset.bin`, `v7_warmstart_e1.bin`, `expert_search_buffer.npz`).
 - [`v9-telemetry`](https://github.com/MuriloucoLouco/thorvarium-ai/releases/tag/v9-telemetry) — training metrics and snapshots of the 2h v9 run. Restore with `tar -xzf v9_telemetry.tar.gz -C results/`.
+- [`v10-telemetry`](https://github.com/MuriloucoLouco/thorvarium-ai/releases/tag/v10-telemetry) — training metrics and snapshots of the 2h v10 run. Restore with `tar -xzf v10_telemetry.tar.gz -C results/`.
 
 ```bash
 gh release download v8.1-datasets --dir gpu_pack

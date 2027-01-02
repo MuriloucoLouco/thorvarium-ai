@@ -133,6 +133,7 @@ def main():
         ("prod-v7", "models/thornet_v7.json"),
         ("prod-v8-fast", "models/thornet_v8_fast.json"),
         ("prod-v9-medium", "models/thornet_v9_medium.json"),
+        ("prod-v10-fast", "models/thornet_v10_fast.json"),
     ]:
         full = os.path.join(ROOT, rel)
         if os.path.exists(full):
